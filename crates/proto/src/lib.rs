@@ -1155,14 +1155,18 @@ pub enum PushPlatform {
     Android,
     /// APNs alerts with `mutable-content`, opened by the Notification Service Extension.
     Ios,
+    /// Delivered over the gateway link while the app has it open; never sent
+    /// through a push service.
+    Desktop,
 }
 
-/// One phone's notification setup. A registration with the same `key`
+/// One phone's (or desktop's) notification setup. A registration with the same `key`
 /// replaces the old one (a new token, changed switches).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushRegistration {
     pub platform: PushPlatform,
-    /// The FCM registration token, or the APNs device token in hex.
+    /// The FCM registration token, or the APNs device token in hex. A desktop
+    /// has none: any non-empty string.
     pub token: String,
     /// The phone's X25519 public key for notifications, base64 of the raw 32
     /// bytes. Separate from its osewa key, which only signs.
@@ -1587,6 +1591,9 @@ pub enum ServerMsg {
     /// The `RegisterPush` or `UnregisterPush` with this `request` is stored.
     PushRegistered { request: u32 },
     PushFailed { request: u32, reason: String },
+    /// A sealed note for a `Desktop` registration, sent to the connections of
+    /// its device in place of a push service. Sealed as for FCM.
+    Push { envelope: PushEnvelope },
 }
 
 /// One running herdr session, counted the way Home counts its own.
@@ -1770,7 +1777,23 @@ mod tests {
                 },
             },
             ClientMsg::UnregisterPush { request: 13, key: "AAAA".into() },
+            ClientMsg::RegisterPush {
+                request: 14,
+                push: PushRegistration {
+                    platform: PushPlatform::Desktop,
+                    token: "link".into(),
+                    key: "AAAA".into(),
+                    device: "BBBB".into(),
+                    kinds: vec![NotifyKind::Approvals],
+                },
+            },
         ];
+        let line = encode_line(&registrations[2]).expect("encode");
+        assert!(line.contains(r#""platform":"desktop""#), "{line}");
+        let pushed = ServerMsg::Push { envelope: PushEnvelope { v: PUSH_VERSION, epk: "AAAA".into(), nonce: "BBBB".into(), ct: "CCCC".into() } };
+        let line = encode_line(&pushed).expect("encode");
+        assert!(line.contains(r#""type":"push""#), "{line}");
+        assert_eq!(decode_line::<ServerMsg>(&line).expect("decode"), pushed);
         for push in registrations {
             assert_eq!(decode_line::<ClientMsg>(&encode_line(&push).expect("encode")).expect("decode"), push);
         }

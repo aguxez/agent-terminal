@@ -45,16 +45,20 @@ final class AppNotifications extends ChangeNotifier implements NotificationPermi
   AndroidFlutterLocalNotificationsPlugin? get _android =>
       _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
 
+  MacOSFlutterLocalNotificationsPlugin? get _mac =>
+      _plugin.resolvePlatformSpecificImplementation<MacOSFlutterLocalNotificationsPlugin>();
+
   /// Reads the OS's answer again, e.g. on resume, after a trip to its page.
   Future<NotificationPermissionStatus> refresh() async {
-    final enabled = await _android?.areNotificationsEnabled();
+    final enabled = await _android?.areNotificationsEnabled() ?? (await _mac?.checkPermissions())?.isEnabled;
     // A platform without the question leaves the answer as it was.
     return enabled == null ? _status : _keep(enabled ? NotificationPermissionStatus.allowed : NotificationPermissionStatus.blocked);
   }
 
   @override
   Future<NotificationPermissionStatus> request() async {
-    final granted = await _android?.requestNotificationsPermission();
+    final granted = await _android?.requestNotificationsPermission() ??
+        await _mac?.requestPermissions(alert: true, badge: true, sound: true);
     if (granted == null) return refresh();
     return _keep(granted ? NotificationPermissionStatus.allowed : NotificationPermissionStatus.blocked);
   }
@@ -62,6 +66,11 @@ final class AppNotifications extends ChangeNotifier implements NotificationPermi
   @override
   Future<void> openSettings() async {
     await _android?.openAppNotificationSettings();
+    // A Mac that was never asked reads as blocked and has no page for the app
+    // yet, so ask first; the page is only for an answer already given.
+    if (_mac case final mac?) {
+      if (await request() != NotificationPermissionStatus.allowed) await mac.openAppNotificationSettings();
+    }
     await refresh();
   }
 

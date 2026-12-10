@@ -3,6 +3,7 @@
 library;
 
 import 'package:at_native/at_native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import 'app.dart';
@@ -12,6 +13,7 @@ import 'notify/key.dart';
 import 'notify/registrar.dart';
 import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
+import 'proto/messages.dart';
 import 'state/settings.dart';
 
 const _useFake = bool.fromEnvironment('AT_FAKE');
@@ -23,7 +25,8 @@ const _fakePort = int.fromEnvironment('AT_FAKE_GATEWAY_PORT', defaultValue: 7461
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final fcm = await FcmPush.start();
+  final desktop = pushPlatformFor(defaultTargetPlatform) == PushPlatform.desktop;
+  final fcm = desktop ? null : await FcmPush.start();
   final native = _useFake
       ? FakeAtNative(
           forwardTarget: _fakeHost.isEmpty ? null : (_fakeHost, _fakePort),
@@ -35,7 +38,7 @@ Future<void> main() async {
     settingsStore: SecureSettingsStore(),
     deviceName: defaultDeviceName(),
     notificationKeys: SecureNotificationKeyStore(),
-    pushTokens: fcm ?? const NoPushTokens(),
+    pushTokens: desktop ? const LinkPushTokens() : fcm ?? const NoPushTokens(),
     pushNotes: fcm?.notes ?? const Stream.empty(),
   ));
 }

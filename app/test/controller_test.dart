@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:at_native/at_native.dart' show LinkState;
+import 'package:flutter/foundation.dart';
 import 'package:redil/app_controller.dart';
 import 'package:redil/native/fake_at_native.dart';
 import 'package:redil/notify/key.dart';
@@ -509,6 +509,28 @@ void main() {
     expect(sent.push.platform, PushPlatform.android);
     expect(sent.push.kinds, [NotifyKind.approvals, NotifyKind.questions, NotifyKind.secrets, NotifyKind.failed, NotifyKind.holds]);
     expect(base64Decode(sent.push.key), hasLength(32), reason: "the phone's own X25519 public half");
+    await _close(controller, gw, native);
+  });
+
+  test('a Mac registers as a desktop and hands on the notes the host sends down the link', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const envelope = {'v': 1, 'epk': 'AAAA', 'nonce': 'BBBB', 'ct': 'CCCC'};
+    final (controller, gw, native) = await _live(
+      pushTokens: const LinkPushTokens(),
+      notificationKeys: MemoryNotificationKeyStore(),
+    );
+    final pushed = <String>[];
+    final sub = controller.pushedNotes.listen(pushed.add);
+    gw.registerFor = (register) => [_pushRegistered(register.request), jsonEncode({'type': 'push', 'envelope': envelope})];
+    await controller.setNotifyKind(NotifyKind.secrets, on: false);
+
+    await _until(() => pushed.isNotEmpty);
+    final sent = gw.received.whereType<RegisterPushMsg>().last.push;
+    expect(sent.platform, PushPlatform.desktop);
+    expect(sent.token, 'link');
+    expect(jsonDecode(pushed.first), envelope);
+    await sub.cancel();
     await _close(controller, gw, native);
   });
 

@@ -29,7 +29,7 @@ void main() {
       'received', 'upload_failed', 'send_failed', 'workspace_created', 'create_workspace_failed',
       'worktree_created', 'create_worktree_failed', 'create_worktree',
       'hello', 'watch', 'unwatch', 'answer', 'send', 'upload', 'opened', 'start', 'start_lead', 'stop', 'terminate',
-      'create_workspace', 'close_workspace', 'register_push', 'unregister_push', 'push_registered', 'push_failed', 'list_sessions', 'sessions',
+      'create_workspace', 'close_workspace', 'register_push', 'unregister_push', 'push_registered', 'push_failed', 'push', 'list_sessions', 'sessions',
       'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'read_older', 'posted', 'post_failed', 'resumed', 'resume_failed',
       'watch_channel', 'unwatch_channel', 'post', 'resume',
       'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
@@ -364,7 +364,7 @@ const _serverTypes = {
   'worktree_created', 'create_worktree_failed', 'sessions',
   'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
   'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
-  'lead_notice', 'push_registered', 'push_failed', 'canvas', 'canvas_acted', 'canvas_act_failed',
+  'lead_notice', 'push_registered', 'push_failed', 'push', 'canvas', 'canvas_acted', 'canvas_act_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

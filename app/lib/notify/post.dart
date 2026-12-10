@@ -92,6 +92,10 @@ final class PluginPoster implements NotificationPoster {
 
   static const _darwinDetails = DarwinNotificationDetails();
 
+  /// A note that replaces one already posted updates it without alerting, as
+  /// `onlyAlertOnce` does on Android.
+  static const _darwinQuiet = DarwinNotificationDetails(presentSound: false, interruptionLevel: InterruptionLevel.passive);
+
   @override
   Future<void> init() async {
     if (_ready) return;
@@ -140,7 +144,7 @@ final class PluginPoster implements NotificationPoster {
     await init();
     // Re-posting an agent's note moves it to the end: the summary speaks for
     // the newest child, so the order has to be posting order.
-    _active.remove(plan.id);
+    final replaces = _active.remove(plan.id) != null;
     _active[plan.id] = plan;
     final tag = _tagOf(plan.payload);
     final older = [for (final note in await _shown(plan.id)) if (note.tag != tag) note];
@@ -150,7 +154,7 @@ final class PluginPoster implements NotificationPoster {
       body: plan.body,
       // A new episode is a new (tag, id) pair, so the one it replaces goes
       // quietly instead of buzzing again.
-      notificationDetails: _details(plan, await _tile(plan.tile), tag: tag, silent: older.isNotEmpty),
+      notificationDetails: _details(plan, await _tile(plan.tile), tag: tag, silent: older.isNotEmpty, replaces: replaces),
       payload: plan.payload,
     );
     for (final note in older) {
@@ -207,6 +211,12 @@ final class PluginPoster implements NotificationPoster {
   @override
   Future<void> cancel(int id) async {
     _active.remove(id);
+    if (_android == null) {
+      // The id is all a Darwin note has, and it may be from an earlier run.
+      await init();
+      await _plugin.cancel(id: id);
+      return;
+    }
     for (final note in await _shown(id)) {
       await _plugin.cancel(id: id, tag: note.tag);
     }
@@ -215,6 +225,7 @@ final class PluginPoster implements NotificationPoster {
 
   @override
   Future<int?> shownEpisode(int id) async {
+    if (_android == null) return NotifyPayload.tryDecode(await _darwinPayload(id))?.episode;
     for (final note in await _shown(id)) {
       final tag = note.tag;
       if (tag != null && tag.startsWith(_episodeTag)) return int.tryParse(tag.substring(_episodeTag.length));
@@ -222,7 +233,16 @@ final class PluginPoster implements NotificationPoster {
     return null;
   }
 
-  /// The shade's notes with this id. The plugin hands back no payload for a
+  /// What this process posted under [id], else what the Mac still shows.
+  Future<String?> _darwinPayload(int id) async {
+    final posted = _active[id]?.payload;
+    if (posted != null) return posted;
+    await init();
+    final shown = await _plugin.resolvePlatformSpecificImplementation<MacOSFlutterLocalNotificationsPlugin>()?.getActiveNotifications();
+    return shown?.where((note) => note.id == id).firstOrNull?.payload;
+  }
+
+  /// The shade's notes with this id. Android hands back no payload for a
   /// posted note, so a note's episode rides in its tag.
   Future<List<ActiveNotification>> _shown(int id) async {
     await init();
@@ -289,7 +309,7 @@ final class PluginPoster implements NotificationPoster {
 
   static AndroidBitmap<Object>? _bitmap(Uint8List? png) => png == null ? null : ByteArrayAndroidBitmap(png);
 
-  NotificationDetails _details(NotificationPlan plan, Uint8List? tile, {String? tag, bool silent = false}) {
+  NotificationDetails _details(NotificationPlan plan, Uint8List? tile, {String? tag, bool silent = false, bool replaces = false}) {
     final actions = <AndroidNotificationAction>[
       for (final action in plan.actions)
         AndroidNotificationAction(
@@ -332,7 +352,7 @@ final class PluginPoster implements NotificationPoster {
         silent: silent,
       ),
       iOS: _darwinDetails,
-      macOS: _darwinDetails,
+      macOS: replaces ? _darwinQuiet : _darwinDetails,
     );
   }
 }

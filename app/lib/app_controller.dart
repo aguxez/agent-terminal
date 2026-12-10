@@ -165,6 +165,11 @@ final class AppController extends ChangeNotifier {
   bool _registeringPush = false;
   bool _registerPushAgain = false;
   StreamSubscription<String>? _tokenRefreshes;
+  final _pushedNotes = StreamController<String>.broadcast();
+
+  /// Sealed notes the host sent down the link, as a push service would carry
+  /// them (a desktop's).
+  Stream<String> get pushedNotes => _pushedNotes.stream;
 
   /// Done once the settings and the paired hosts are read: a tap that launched
   /// the app arrives before that, and would otherwise find no host.
@@ -336,6 +341,7 @@ final class AppController extends ChangeNotifier {
     }
     if (msg is ReceivedMsg) _uploads[msg.name]?.acked(msg.bytes);
     if (msg is UploadFailedMsg) _uploads[msg.name]?.fail(msg.reason);
+    if (msg is PushMsg) _pushedNotes.add(jsonEncode(msg.envelope.toJson()));
     if (msg is SendFailedMsg) _sendFailed(msg);
     if (msg is PreviewMsg) _onPreview(msg);
     if (msg is PreviewFailedMsg) {
@@ -1901,9 +1907,7 @@ final class AppController extends ChangeNotifier {
     }
   }
 
-  /// FCM on Android, APNs everywhere else.
-  static PushPlatform get _pushPlatform =>
-      defaultTargetPlatform == TargetPlatform.android ? PushPlatform.android : PushPlatform.ios;
+  static PushPlatform get _pushPlatform => pushPlatformFor(defaultTargetPlatform);
 
   Future<void> forget() async {
     if (_changingHost) return;
@@ -1968,6 +1972,7 @@ final class AppController extends ChangeNotifier {
     _teardownLink();
     unawaited(_tokenRefreshes?.cancel() ?? Future<void>.value());
     _tokenRefreshes = null;
+    unawaited(_pushedNotes.close());
     super.dispose();
   }
 }

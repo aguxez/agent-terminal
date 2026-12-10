@@ -1292,6 +1292,8 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
     // Previews go to `mediaPreviews`, which redraws the rows that show them.
     case PreviewMsg():
     case PreviewFailedMsg():
+    // The controller hands the envelope to the notification inbox.
+    case PushMsg():
     // Only the controller knows which message a request was; it marks it.
     case SendFailedMsg():
       return state;

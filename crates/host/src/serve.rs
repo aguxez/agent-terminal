@@ -3949,6 +3949,8 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
     }
 
     let mut events = host.events.subscribe();
+    // dropped with the connection, which is what stops a desktop's notes
+    let (link, mut pushed) = host.push.links().open();
     // after the subscribe, so a change between the two is not lost
     for notice in host.notices.recent(NOTICES_ON_CONNECT) {
         write_message(&mut write, &ServerMsg::LeadNotice(notice.wire())).await?;
@@ -4247,8 +4249,14 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         Err(reason) => write_message(&mut write, &ServerMsg::Refused { reason }).await?,
                     },
                     ClientMsg::RegisterPush { request, push: phone } => {
+                        let desktop = (phone.platform == at_proto::PushPlatform::Desktop).then(|| phone.device.clone());
                         let answered = match host.push.register(phone).await {
-                            Ok(()) => ServerMsg::PushRegistered { request },
+                            Ok(()) => {
+                                if let Some(device) = desktop {
+                                    link.bind(&device);
+                                }
+                                ServerMsg::PushRegistered { request }
+                            }
                             Err(reason) => ServerMsg::PushFailed { request, reason },
                         };
                         write_message(&mut write, &answered).await?;
@@ -4262,6 +4270,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                     }
                 }
             }
+            Some(envelope) = pushed.recv() => write_message(&mut write, &ServerMsg::Push { envelope }).await?,
             Some((id, result)) = preview_rx.recv() => {
                 match result {
                     Ok(preview) => {
@@ -4533,6 +4542,54 @@ mod tests {
         assert_eq!(sent[0].envelope.v, at_proto::PUSH_VERSION);
         assert!(!sent[0].envelope.ct.is_empty() && !sent[0].envelope.epk.is_empty() && !sent[0].envelope.nonce.is_empty());
         assert_ne!(sent[0].envelope.ct, sent[0].envelope.epk, "the note is not the key");
+    }
+
+    fn desktop(key: u8, device: &str) -> PushRegistration {
+        PushRegistration {
+            platform: at_proto::PushPlatform::Desktop,
+            token: "link".into(),
+            device: device.into(),
+            ..registration(key, &[NotifyKind::Approvals])
+        }
+    }
+
+    async fn connected_desktop(host: &Arc<Host>, registration: PushRegistration) -> Phone {
+        let mut app = phone(host.clone()).await;
+        app.say(&ClientMsg::RegisterPush { request: 1, push: registration }).await;
+        app.until(|message| matches!(message, ServerMsg::PushRegistered { request: 1 })).await;
+        app
+    }
+
+    #[tokio::test]
+    async fn a_desktops_note_comes_down_its_own_connection_and_never_to_the_push_service() {
+        let fake = FakeHerdr::start(Arc::new(|_, _| Reply::Result(json!({}))));
+        let recorder = Arc::new(Recorder::default());
+        let host = recording(&fake, &recorder);
+        let mut mac = connected_desktop(&host, desktop(1, "mac")).await;
+        let mut other = connected_desktop(&host, desktop(2, "other")).await;
+        let mut notifier = Notifier::default();
+        // only the first registration is told: the other has the kind off
+        host.push.register(PushRegistration { kinds: Vec::new(), ..desktop(2, "other") }).await.expect("kept");
+        deliver(&host, &mut notifier, Event::Asked(ask(7))).await;
+        mac.until(|message| matches!(message, ServerMsg::Push { envelope } if envelope.v == at_proto::PUSH_VERSION)).await;
+        other.say(&ClientMsg::ReadModels { harness: "none".into() }).await;
+        let message = other.until(|message| matches!(message, ServerMsg::Push { .. } | ServerMsg::Models { .. })).await;
+        assert!(matches!(message, ServerMsg::Models { .. }), "another device's connection hears nothing");
+        host.push.drain().await;
+        assert!(recorder.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_desktop_is_dropped_silently_and_stays_registered() {
+        let fake = FakeHerdr::start(Arc::new(|_, _| Reply::Result(json!({}))));
+        let recorder = Arc::new(Recorder::default());
+        let host = recording(&fake, &recorder);
+        drop(connected_desktop(&host, desktop(1, "mac")).await);
+        let mut notifier = Notifier::default();
+        deliver(&host, &mut notifier, Event::Asked(ask(7))).await;
+        host.push.drain().await;
+        assert!(recorder.sent().is_empty());
+        assert!(host.push.with_phones(|phones| phones.len() == 1), "still registered");
     }
 
     #[tokio::test]

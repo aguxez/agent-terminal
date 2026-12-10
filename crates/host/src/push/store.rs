@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use at_proto::PushRegistration;
+use at_proto::{PushPlatform, PushRegistration};
 use serde::{Deserialize, Serialize};
 
 use crate::push::seal;
@@ -111,12 +111,19 @@ impl Store {
     /// The list this registration would leave: it replaces the phone that held
     /// its key, and the one that held its push token, because a reinstalled
     /// phone comes back with a new key and the same token, and two rows for one
-    /// token would tell that phone everything twice. Answers the reason a
-    /// registration cannot be kept.
+    /// token would tell that phone everything twice. Every desktop sends the
+    /// same token, so a desktop replaces the one on its own device instead.
+    /// Answers the reason a registration cannot be kept.
     pub fn replaced_by(&self, phone: PushRegistration) -> Result<Vec<PushRegistration>, String> {
         validate(&phone)?;
         let mut phones = self.phones.clone();
-        phones.retain(|kept| kept.key != phone.key && !(kept.platform == phone.platform && kept.token == phone.token));
+        phones.retain(|kept| {
+            let same_target = match phone.platform {
+                PushPlatform::Desktop => kept.device == phone.device,
+                PushPlatform::Android | PushPlatform::Ios => kept.token == phone.token,
+            };
+            kept.key != phone.key && !(kept.platform == phone.platform && same_target)
+        });
         // Every phone costs a seal and a send per note.
         if phones.len() >= MAX_PHONES {
             return Err(format!("this host already notifies {MAX_PHONES} phones"));
@@ -206,7 +213,7 @@ pub fn validate(phone: &PushRegistration) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use at_proto::{NotifyKind, PushPlatform};
+    use at_proto::NotifyKind;
     use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine;
     use std::os::unix::fs::MetadataExt;
@@ -345,6 +352,22 @@ mod tests {
         reinstalled.token = phone(1).token;
         store.register(reinstalled.clone()).expect("replaced");
         assert_eq!(store.phones(), &[reinstalled], "one row, so the phone is told once");
+    }
+
+    #[test]
+    fn desktops_share_a_token_and_each_keeps_its_row_until_its_own_device_returns() {
+        let desktop = |key: u8, device: &str| PushRegistration {
+            platform: PushPlatform::Desktop,
+            token: "link".into(),
+            device: device.into(),
+            ..phone(key)
+        };
+        let mut store = Store::in_memory();
+        store.register(desktop(1, "mac")).expect("kept");
+        store.register(desktop(2, "mini")).expect("kept");
+        assert_eq!(store.phones(), &[desktop(1, "mac"), desktop(2, "mini")]);
+        store.register(desktop(3, "mac")).expect("replaced");
+        assert_eq!(store.phones(), &[desktop(2, "mini"), desktop(3, "mac")]);
     }
 
     #[test]

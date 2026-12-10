@@ -8,6 +8,7 @@
 //! the point: the phone gets told while the app is closed.
 
 pub mod fcm;
+pub mod links;
 pub mod notify;
 pub mod seal;
 pub mod settle;
@@ -19,10 +20,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use at_proto::{Fleet, Harness, NotifyKind, PaneId, PaneKind, PushNote, PushRegistration, QuestionKind};
+use at_proto::{Fleet, Harness, NotifyKind, PaneId, PaneKind, PushNote, PushPlatform, PushRegistration, QuestionKind};
 
 use tokio::sync::{mpsc, oneshot};
 
+pub use links::Links;
 pub use notify::{Event, Notifier, Outgoing};
 pub use settle::Settle;
 pub use seal::{seal, SealError};
@@ -178,6 +180,8 @@ fn scope(host: &str, session: &str) -> String {
 pub struct Push {
     phones: Arc<Phones>,
     sender: Option<Arc<dyn PushSender>>,
+    /// Where a `Desktop` registration's notes go instead of the sender.
+    links: Links,
     /// The devices file of osewa: a registration belongs to one of its lines,
     /// and goes when the line does. None checks nothing (tests).
     devices: Option<PathBuf>,
@@ -246,6 +250,7 @@ impl Push {
         Self {
             phones: Arc::new(Phones { store: Mutex::new(store), writing: tokio::sync::Mutex::new(()) }),
             sender: sender.map(Arc::from),
+            links: Links::default(),
             devices: None,
             queue: OnceLock::new(),
         }
@@ -344,10 +349,21 @@ impl Push {
         self.with_phones(|phones| phones.iter().any(|phone| phone.kinds.contains(&kind)))
     }
 
+    pub fn links(&self) -> &Links {
+        &self.links
+    }
+
     /// Queue one sealed note for the sender, in the order notes were decided.
+    /// A desktop's goes straight to its open connections, or nowhere.
     /// `false` means there is no sender, or the queue is full and this note was
     /// dropped (a phone that misses one is told again by the next).
     pub fn enqueue(&self, delivery: Delivery) -> bool {
+        if delivery.registration.platform == PushPlatform::Desktop {
+            if self.links.deliver(&delivery.registration.device, &delivery.envelope) > 0 {
+                eprintln!("push: {} for {} sent", delivery.kind.as_str(), delivery.pane.0);
+            }
+            return true;
+        }
         let Some(sender) = &self.sender else { return false };
         self.queue(sender).try_send(Queued::Send(Box::new(delivery))).is_ok()
     }

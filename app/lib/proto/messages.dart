@@ -3367,6 +3367,8 @@ sealed class ServerMsg {
         return PushRegisteredMsg(jsonInt(m, 'request'));
       case 'push_failed':
         return PushFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'push':
+        return PushMsg(PushEnvelope.fromJson(jsonMap(m, 'envelope')));
       default:
         throw FormatException('unknown server message: $type');
     }
@@ -4011,11 +4013,16 @@ enum NotifyKind {
 
 enum PushPlatform {
   android,
-  ios;
+  ios,
+
+  /// Delivered over the gateway link while the app has it open; never sent
+  /// through a push service.
+  desktop;
 
   static PushPlatform fromJson(Object? v) => switch (v) {
         'android' => android,
         'ios' => ios,
+        'desktop' => desktop,
         _ => throw FormatException('unknown push platform: $v'),
       };
 }
@@ -4110,6 +4117,16 @@ final class CanvasActFailedMsg extends ServerMsg {
 
   @override
   Map<String, Object?> toJson() => {'type': 'canvas_act_failed', 'request': request, 'reason': reason};
+}
+
+/// A sealed note for this desktop, in place of a push service.
+final class PushMsg extends ServerMsg {
+  const PushMsg(this.envelope);
+
+  final PushEnvelope envelope;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'push', 'envelope': envelope.toJson()};
 }
 
 final class PushRegisteredMsg extends ServerMsg {

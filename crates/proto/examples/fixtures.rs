@@ -365,7 +365,7 @@ fn main() -> serde_json::Result<()> {
         let notice = LeadNotice { id: "18c2-0".into(), pane: PaneId("t4".into()), at: 1_795_340_950, text: "Send it at 09:00,\nnot 24 h before.".into(), goal: TaskId("23".into()), task: TaskId("25".into()), lead, lead_name: Some("hermes 01".into()), state };
         print!("{}", encode_line(&ServerMsg::LeadNotice(notice))?);
     }
-    for m in [ServerMsg::PushRegistered { request: 14 }, ServerMsg::PushFailed { request: 15, reason: "not a 32-byte X25519 key".into() }] {
+    for m in [ServerMsg::PushRegistered { request: 14 }, ServerMsg::PushFailed { request: 15, reason: "not a 32-byte X25519 key".into() }, ServerMsg::Push { envelope: PushEnvelope { v: PUSH_VERSION, epk: "AAAA".into(), nonce: "AAAA".into(), ct: "AAAA".into() } }] {
         print!("{}", encode_line(&m)?);
     }
     let p = || PaneId("w1:p1".into());
@@ -483,6 +483,7 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::ReadModels { harness: "hermes".into() },
         ClientMsg::RegisterPush { request: 14, push: PushRegistration { platform: PushPlatform::Android, token: "fcm-token".into(), key: "AAAA".into(), device: "BBBB".into(), kinds: vec![NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds] } },
         ClientMsg::UnregisterPush { request: 15, key: "AAAA".into() },
+        ClientMsg::RegisterPush { request: 16, push: PushRegistration { platform: PushPlatform::Desktop, token: "link".into(), key: "AAAA".into(), device: "BBBB".into(), kinds: vec![NotifyKind::Approvals] } },
         ClientMsg::GoalAct { request: 41, channel: ChannelId("nails".into()), goal: TaskId("21".into()), act: GoalAct::Nudge },
         ClientMsg::GoalAct { request: 42, channel: ChannelId("nails".into()), goal: TaskId("48".into()), act: GoalAct::PutAway },
         ClientMsg::LinkGoals { request: 50, channel: ChannelId("nails".into()), a: TaskId("21".into()), b: TaskId("45".into()), unlink: false },

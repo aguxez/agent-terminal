@@ -10,6 +10,7 @@ library;
 import 'dart:convert';
 
 import 'package:at_native/at_native.dart';
+import 'package:flutter/foundation.dart';
 
 import '../pairing/saved_pairing.dart';
 import '../proto/messages.dart';
@@ -17,7 +18,8 @@ import '../state/app_state.dart';
 import 'key.dart';
 import 'oneshot.dart';
 
-/// Where this phone's push token comes from: FCM on Android, APNs on iOS. The
+/// Where this phone's push token comes from: FCM on Android, APNs on iOS, and
+/// on a desktop [LinkPushTokens]. The
 /// plugin that provides one is not part of this build, so the default answers
 /// no token and nothing is registered.
 abstract interface class PushTokenSource {
@@ -37,6 +39,25 @@ final class NoPushTokens implements PushTokenSource {
   @override
   Stream<String> get refreshes => const Stream.empty();
 }
+
+/// A desktop has no push service: the host sends its notes down the gateway
+/// link, so the token only has to be something.
+final class LinkPushTokens implements PushTokenSource {
+  const LinkPushTokens();
+
+  @override
+  Future<String?> token() async => 'link';
+
+  @override
+  Stream<String> get refreshes => const Stream.empty();
+}
+
+/// How the host reaches an app on [platform].
+PushPlatform pushPlatformFor(TargetPlatform platform) => switch (platform) {
+      TargetPlatform.android => PushPlatform.android,
+      TargetPlatform.iOS => PushPlatform.ios,
+      TargetPlatform.macOS || TargetPlatform.linux || TargetPlatform.windows || TargetPlatform.fuchsia => PushPlatform.desktop,
+    };
 
 /// Remembers what this phone last told each host, so a state change that
 /// changes nothing sends nothing, and a new connection re-registers from

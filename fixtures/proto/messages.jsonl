@@ -64,6 +64,7 @@
 {"type":"lead_notice","id":"18c2-0","pane":"t4","at":1795340950,"text":"Send it at 09:00,\nnot 24 h before.","goal":"23","task":"25","lead":"t2","lead_name":"hermes 01","state":{"kind":"failed","reason":"goal #23 has no lead: it did not start"}}
 {"type":"push_registered","request":14}
 {"type":"push_failed","request":15,"reason":"not a 32-byte X25519 key"}
+{"type":"push","envelope":{"v":1,"epk":"AAAA","nonce":"AAAA","ct":"AAAA"}}
 {"type":"hello","proto":1,"client":"phone"}
 {"type":"hello","proto":1,"client":"phone","session":"at-voice-lab"}
 {"type":"list_sessions"}
@@ -105,6 +106,7 @@
 {"type":"read_models","harness":"hermes"}
 {"type":"register_push","request":14,"push":{"platform":"android","token":"fcm-token","key":"AAAA","device":"BBBB","kinds":["approvals","questions","secrets","failed","holds"]}}
 {"type":"unregister_push","request":15,"key":"AAAA"}
+{"type":"register_push","request":16,"push":{"platform":"desktop","token":"link","key":"AAAA","device":"BBBB","kinds":["approvals"]}}
 {"type":"goal_act","request":41,"channel":"nails","goal":"21","act":"nudge"}
 {"type":"goal_act","request":42,"channel":"nails","goal":"48","act":"put_away"}
 {"type":"link_goals","request":50,"channel":"nails","a":"21","b":"45"}

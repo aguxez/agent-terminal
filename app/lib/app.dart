@@ -187,6 +187,7 @@ class _RedilAppState extends State<RedilApp> {
   );
   StreamSubscription<NotifyPayload>? _taps;
   StreamSubscription<String>? _pushes;
+  StreamSubscription<String>? _linkPushes;
 
   /// Voice input's models and the loaded one (decision AF); they outlive any
   /// one screen, so a download keeps going after Settings closes.
@@ -222,6 +223,7 @@ class _RedilAppState extends State<RedilApp> {
     // first events, and it is the one that opened this window.
     _taps = _poster.taps.listen(_openNotified);
     _pushes = widget.pushNotes.listen((envelope) => unawaited(_inbox.receive(envelope)));
+    _linkPushes = _controller.pushedNotes.listen((envelope) => unawaited(_inbox.receive(envelope)));
     _notifications.addListener(_onChange);
     unawaited(_startNotifications());
   }
@@ -370,6 +372,7 @@ class _RedilAppState extends State<RedilApp> {
     _links?.cancel();
     _taps?.cancel();
     _pushes?.cancel();
+    _linkPushes?.cancel();
     _shares?.close();
     _shareNote.dispose();
     _desk.dispose();
