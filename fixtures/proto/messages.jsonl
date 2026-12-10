@@ -118,7 +118,7 @@
 {"type":"note_act","request":45,"channel":"nails","notes":["61","62"],"act":{"do":"file","goal":"21"}}
 {"type":"note_act","request":46,"channel":"nails","notes":["61"],"act":{"do":"discard"}}
 {"type":"think","request":47,"channel":"nails","kind":"sort","notes":["61","62"]}
-{"v":1,"host":"devbox","addr":"100.89.161.105:7322","server_key":"k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=","session":"pi","token":"t0k3n","expires":1762880120,"pair_url":"https://devbox.tail5b0feb.ts.net:8455/pair","gateway_port":7461}
+{"v":1,"host":"devbox","addr":"100.64.0.1:7322","server_key":"k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=","session":"pi","token":"t0k3n","expires":1762880120,"pair_url":"https://host.example:8455/pair","gateway_port":7461}
 {"token":"t0k3n","device_name":"Pixel","key":"AAAA"}
 {"result":"paired","server_key":"k4q...","port":7322}
 {"result":"expired"}

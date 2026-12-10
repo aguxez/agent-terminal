@@ -1097,6 +1097,9 @@ async fn drain(stream: &mut TcpStream) {
 }
 
 fn replace_addr_port(addr: &str, port: u16) -> String {
+    if addr.trim().is_empty() {
+        return String::new();
+    }
     if let Some(colon) = addr.rfind(':') {
         if !addr[colon + 1..].contains(']') {
             return format!("{}:{port}", &addr[..colon]);
@@ -1218,8 +1221,8 @@ mod tests {
         HostIdentity {
             host: "devbox".into(),
             session: "at-test".into(),
-            addr: "100.89.161.105:7322".into(),
-            pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(),
+            addr: "100.64.0.1:7322".into(),
+            pair_url: "https://host.example:8455/pair".into(),
             gateway_port: 7461,
             server_key: Some("k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into()),
             key_path: dir.join("server.key"),

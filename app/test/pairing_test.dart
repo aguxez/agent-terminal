@@ -12,12 +12,12 @@ import 'package:http/testing.dart';
 PairCode _code({int expiresIn = 60}) => PairCode(
       v: 1,
       host: 'devbox',
-      addr: '100.89.161.105:7322',
+      addr: '100.64.0.1:7322',
       serverKey: 'k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=',
       session: 'pi',
       token: 't0k3n',
       expires: DateTime.now().add(Duration(seconds: expiresIn)).millisecondsSinceEpoch ~/ 1000,
-      pairUrl: 'https://devbox.tail5b0feb.ts.net:8455/pair',
+      pairUrl: 'https://host.example:8455/pair',
       gatewayPort: 7461,
     );
 
@@ -40,7 +40,7 @@ void main() {
     late Map<String, Object?> sentBody;
     final service = _service(
       MockClient((request) async {
-        expect(request.url.toString(), 'https://devbox.tail5b0feb.ts.net:8455/pair');
+        expect(request.url.toString(), 'https://host.example:8455/pair');
         sentBody = jsonDecode(request.body) as Map<String, Object?>;
         return http.Response(jsonEncode({'result': 'paired', 'server_key': 'srv', 'port': 7322}), 200);
       }),
@@ -54,7 +54,7 @@ void main() {
     expect(pairing.session, 'pi');
     expect(pairing.gatewayPort, 7461);
     expect(pairing.serverKey, 'srv');
-    expect(pairing.addr, '100.89.161.105:7322');
+    expect(pairing.addr, '100.64.0.1:7322');
     expect(pairing.deviceKeyPkcs8, isNotEmpty);
     expect(pairing.clientId, isNotEmpty);
 

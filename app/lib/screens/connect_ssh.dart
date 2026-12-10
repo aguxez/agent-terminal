@@ -76,7 +76,7 @@ class _ManualSshPanelState extends State<ManualSshPanel> {
   final _host = TextEditingController();
   final _port = TextEditingController(text: '22');
   final _user = TextEditingController();
-  final _session = TextEditingController(text: 'pi');
+  final _session = TextEditingController(text: 'default');
   final _gatewayPort = TextEditingController(text: '7461');
 
   SshKeyPair? _key;
@@ -319,7 +319,7 @@ class _ManualSshPanelState extends State<ManualSshPanel> {
                 child: _Field(
                   label: '// user',
                   controller: _user,
-                  hint: 'miguel',
+                  hint: 'user',
                   enabled: !_busy,
                 ),
               ),
@@ -328,7 +328,7 @@ class _ManualSshPanelState extends State<ManualSshPanel> {
                 child: _Field(
                   label: '// session',
                   controller: _session,
-                  hint: 'pi',
+                  hint: 'default',
                   enabled: !_busy,
                 ),
               ),

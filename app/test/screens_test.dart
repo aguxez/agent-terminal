@@ -321,7 +321,7 @@ class _PeekOver extends StatelessWidget {
 
 SavedPairing _pairing() => SavedPairing(
       host: 'devbox',
-      addr: '100.89.161.105:7322',
+      addr: '100.64.0.1:7322',
       serverKey: 'k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=',
       session: 'pi',
       gatewayPort: 7461,

@@ -1,16 +1,19 @@
 [Unit]
-Description=Redil host: gateway and pairing for herdr session pi
+Description=Redil host: gateway and pairing for a herdr session
 After=osewa.service
 Wants=osewa.service
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/redil serve --session pi
+# Configure ~/.config/redil/config.toml (run `redil init` to create one).
+# Optional env overrides (REDIL_SESSION, REDIL_ADDR, REDIL_PAIR_URL, etc.):
+EnvironmentFile=-%h/.config/redil/host.env
+ExecStart=%h/.local/bin/redil serve
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=2
 # The host listens on 127.0.0.1 only: the phone reaches the gateway through
-# osewa's forward and pairing through the devbox-expose on tailnet port 8455.
+# osewa or SSH, and pairing through your HTTPS reverse proxy (e.g. Tailscale Serve).
 
 [Install]
 WantedBy=default.target

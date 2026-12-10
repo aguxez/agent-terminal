@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use at_proto::{PairCode, PairTransport, PAIR_SCHEME};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -68,6 +68,12 @@ pub async fn run(options: PairOptions) -> Result<()> {
     if let Some(host) = options.host {
         code.host = host;
     }
+    if code.addr.trim().is_empty() {
+        bail!("no server address configured: pass --addr <HOST:PORT> (or set REDIL_ADDR) to `redil serve` or `redil pair`");
+    }
+    if code.pair_url.trim().is_empty() {
+        bail!("no pairing URL configured: pass --pair-url <URL> (or set REDIL_PAIR_URL) to `redil serve` or `redil pair`");
+    }
     let link = link_for(&code)?;
     println!("{}", qr_text(&link)?);
     println!("{link}");
@@ -116,13 +122,13 @@ mod tests {
     fn code() -> PairCode {
         PairCode {
             v: 1,
-            host: "devbox".into(),
-            addr: "100.89.161.105:7322".into(),
+            host: "workstation".into(),
+            addr: "100.64.0.1:7322".into(),
             server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(),
             session: "at-test".into(),
             token: "0123456789abcdef0123456789abcdef".into(),
             expires: 1_700_000_000,
-            pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(),
+            pair_url: "https://host.example:8455/pair".into(),
             gateway_port: 7461,
             transport: None,
             ssh_user: None,

@@ -231,7 +231,7 @@ fn production_and_secrets_are_refused_by_name() {
             "systemctl --user restart osewa",
             "systemctl --user restart osewa.service",
             "systemctl restart herdr.service",
-            "systemctl --user stop open-design",
+            "systemctl --user stop redil",
             "cat .env",
             "cat .env.local",
             "cat < .env",

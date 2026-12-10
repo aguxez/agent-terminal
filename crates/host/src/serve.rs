@@ -3466,11 +3466,10 @@ pub async fn run(options: ServeOptions) -> Result<()> {
             key_path.display()
         );
     }
-    let osewa_bin = options
-        .osewa_bin
-        .clone()
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin/osewa")))
-        .ok_or_else(|| anyhow!("HOME is not set; pass --osewa-bin"))?;
+    let osewa_bin = resolve_osewa_bin(
+        options.osewa_bin.as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+    );
     if let Some(prefix) = &options.device_prefix {
         crate::enroll_name::validate_prefix(prefix)
             .with_context(|| format!("checking device name prefix {prefix:?}"))?;
@@ -4425,6 +4424,15 @@ async fn write_message(write: &mut tokio::net::tcp::OwnedWriteHalf, message: &Se
     write.write_all(line.as_bytes()).await?;
     write.flush().await?;
     Ok(())
+}
+
+fn resolve_osewa_bin(explicit: Option<&std::path::Path>, home: Option<&std::path::Path>) -> PathBuf {
+    if let Some(path) = explicit {
+        return path.to_path_buf();
+    }
+    home.map(|h| h.join(".local/bin/osewa"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("osewa"))
 }
 
 #[cfg(test)]
@@ -7729,5 +7737,21 @@ mod tests {
 
         let gone = Fleet { revision: Revision(2), workspaces: Vec::new() };
         assert_eq!(resolved_questions(&asked, &gone).len(), 1, "a closed pane resolves its question");
+    }
+
+    #[test]
+    fn resolve_osewa_bin_prefers_explicit_then_local_bin_then_path() {
+        let dir = std::env::temp_dir().join(format!("redil-osewa-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(resolve_osewa_bin(Some(std::path::Path::new("/custom/osewa")), Some(&dir)), PathBuf::from("/custom/osewa"));
+        assert_eq!(resolve_osewa_bin(None, Some(&dir)), PathBuf::from("osewa"));
+        assert_eq!(resolve_osewa_bin(None, None), PathBuf::from("osewa"));
+
+        let local = dir.join(".local/bin");
+        std::fs::create_dir_all(&local).expect("create .local/bin");
+        let bin = local.join("osewa");
+        std::fs::write(&bin, b"").expect("write stub");
+        assert_eq!(resolve_osewa_bin(None, Some(&dir)), bin);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

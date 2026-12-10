@@ -1,4 +1,4 @@
-//! CLI entry point: `serve`, `pair`, `mirror`, `guard`, `agent`, `a2a`, `skills`.
+//! CLI entry point: `init`, `serve`, `pair`, `mirror`, `guard`, `agent`, `a2a`, `skills`.
 
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -6,13 +6,18 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use at_a2a::{LeadReply, LeadRequest, TaskId};
 use at_host::agent::run::{self as agent, AgentOptions, Harness};
-use at_host::{a2a as lead, a2a_dashboard, a2a_events, a2a_log, guard, hc, mirror, pair, serve, skills};
+use at_host::{a2a as lead, a2a_dashboard, a2a_events, a2a_log, config, guard, hc, mirror, pair, serve, skills};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
-/// osewa listens on the tailnet address; the phone dials this.
-const DEFAULT_ADDR: &str = "100.89.161.105:7322";
-const DEFAULT_PAIR_URL: &str = "https://devbox.tail5b0feb.ts.net:8455/pair";
+fn default_host_name() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "localhost".to_owned())
+}
 
 #[derive(Debug, Parser)]
 #[command(name = "redil", about = "phone gateway and pane mirror for a herdr session")]
@@ -23,6 +28,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Write a starter ~/.config/redil/config.toml.
+    Init(InitArgs),
     /// Serve the gateway and the pairing endpoint for one herdr session.
     Serve(Box<ServeArgs>),
     /// Mint a pairing token and print its QR code and link.
@@ -38,6 +45,16 @@ enum Command {
     A2a(A2aArgs),
     /// Install, remove, or inspect Redil's bundled agent skills across harnesses.
     Skills(SkillsArgs),
+}
+
+#[derive(Debug, Args)]
+struct InitArgs {
+    /// Config file path, instead of ~/.config/redil/config.toml.
+    #[arg(long, value_name = "PATH")]
+    path: Option<PathBuf>,
+    /// Overwrite an existing config file.
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -283,33 +300,36 @@ struct AgentArgs {
 
 #[derive(Debug, Args)]
 struct ServeArgs {
-    /// herdr session to read.
-    #[arg(long, default_value = "pi")]
-    session: String,
-    /// Name shown on the phone.
-    #[arg(long, default_value = "devbox")]
-    host_name: String,
-    #[arg(long, default_value_t = GATEWAY_PORT)]
-    gateway_port: u16,
-    #[arg(long, default_value_t = PAIR_PORT)]
-    pair_port: u16,
-    /// osewa server address carried in the pairing code.
-    #[arg(long, default_value = DEFAULT_ADDR)]
-    addr: String,
-    /// URL the phone posts its PairRequest to.
-    #[arg(long, default_value = DEFAULT_PAIR_URL)]
-    pair_url: String,
+    /// Config file path, instead of ~/.config/redil/config.toml. Env: REDIL_CONFIG.
+    #[arg(long, env = "REDIL_CONFIG", value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// herdr session to read (default: `default`). Env: REDIL_SESSION.
+    #[arg(long, env = "REDIL_SESSION")]
+    session: Option<String>,
+    /// Name shown on the phone (defaults to the system hostname). Env: REDIL_HOST_NAME.
+    #[arg(long, env = "REDIL_HOST_NAME")]
+    host_name: Option<String>,
+    #[arg(long)]
+    gateway_port: Option<u16>,
+    #[arg(long)]
+    pair_port: Option<u16>,
+    /// osewa or SSH server address carried in pairing codes (`host:port`). Env: REDIL_ADDR.
+    #[arg(long, env = "REDIL_ADDR")]
+    addr: Option<String>,
+    /// URL the phone posts its PairRequest to. Env: REDIL_PAIR_URL.
+    #[arg(long, env = "REDIL_PAIR_URL")]
+    pair_url: Option<String>,
     /// herdr socket, instead of deriving it from the session name.
     #[arg(long)]
     socket: Option<PathBuf>,
-    /// Which terminal runtime the session lives in.
-    #[arg(long, value_enum, default_value_t = RuntimeArg::Tui)]
-    runtime: RuntimeArg,
+    /// Which terminal runtime the session lives in (default: `tui`).
+    #[arg(long, value_enum)]
+    runtime: Option<RuntimeArg>,
     /// Local-only token socket, instead of $XDG_RUNTIME_DIR/redil/pair.sock.
     #[arg(long)]
     mint_socket: Option<PathBuf>,
-    /// osewa binary used to enrol phones.
-    #[arg(long)]
+    /// osewa binary used to enrol phones (defaults to ~/.local/bin/osewa or `osewa` on PATH).
+    #[arg(long, env = "REDIL_OSEWA_BIN")]
     osewa_bin: Option<PathBuf>,
     /// osewa server public key (base64), instead of deriving it from server.key.
     #[arg(long)]
@@ -321,9 +341,9 @@ struct ServeArgs {
     /// Local Board this host binds agents to, e.g. http://127.0.0.1:4100/api/board.
     #[arg(long = "board-url", env = "BOARD_URL", value_name = "URL")]
     board_url: Option<String>,
-    /// Board CLI used to renew a working agent's claim. Env: AT_BOARD_CLI.
-    #[arg(long = "board-cli", env = "AT_BOARD_CLI", value_name = "PATH", default_value = "vb")]
-    board_cli: PathBuf,
+    /// Board CLI used to renew a working agent's claim (default: `vb`). Env: AT_BOARD_CLI.
+    #[arg(long = "board-cli", env = "AT_BOARD_CLI", value_name = "PATH")]
+    board_cli: Option<PathBuf>,
     /// TOML naming the harness and model each role starts on and the model
     /// lists to offer; without it, agents start as they always did.
     #[arg(long = "agents-config", value_name = "TOML")]
@@ -373,15 +393,22 @@ struct ServeArgs {
 }
 
 impl ServeArgs {
+    fn resolved_runtime(&self, cfg: &config::Config) -> RuntimeArg {
+        self.runtime.unwrap_or(match cfg.runtime {
+            Some(config::RuntimeKind::Core) => RuntimeArg::Core,
+            Some(config::RuntimeKind::Tui) | None => RuntimeArg::Tui,
+        })
+    }
+
     /// The home is refused rather than passed on when Hermes would not give it
     /// a gateway of its own: a relative path resolves against each pane's cwd,
     /// a home inside the operator's `~/.hermes` is folded back into it, and
     /// herdr's runtime cannot carry the environment at all.
-    fn hermes_home(&self, operator_home: Option<&Path>) -> Result<Option<hc::HermesHome>> {
+    fn hermes_home(&self, runtime: RuntimeArg, operator_home: Option<&Path>) -> Result<Option<hc::HermesHome>> {
         let (Some(home), Some(lock_dir)) = (self.hermes_home.clone(), self.hermes_gateway_lock_dir.clone()) else {
             return Ok(None);
         };
-        if !matches!(self.runtime, RuntimeArg::Core) {
+        if !matches!(runtime, RuntimeArg::Core) {
             bail!("--hermes-home only applies to --runtime core: herdr's agent.start carries no environment");
         }
         for (flag, dir) in [("--hermes-home", &home), ("--hermes-gateway-lock-dir", &lock_dir)] {
@@ -396,6 +423,34 @@ impl ServeArgs {
         }
         Ok(Some(hc::HermesHome { home, lock_dir }))
     }
+
+    fn into_options(self, cfg: config::Config, operator_home: Option<&Path>) -> Result<serve::ServeOptions> {
+        let runtime = self.resolved_runtime(&cfg);
+        let hermes_home = self.hermes_home(runtime, operator_home)?;
+        Ok(serve::ServeOptions {
+            session: self.session.or(cfg.session).unwrap_or_else(|| "default".to_owned()),
+            host_name: self.host_name.or(cfg.host_name).unwrap_or_else(default_host_name),
+            gateway_port: self.gateway_port.or(cfg.gateway_port).unwrap_or(GATEWAY_PORT),
+            pair_port: self.pair_port.or(cfg.pair_port).unwrap_or(PAIR_PORT),
+            addr: self.addr.or(cfg.addr).unwrap_or_default(),
+            pair_url: self.pair_url.or(cfg.pair_url).unwrap_or_default(),
+            socket: self.socket.or(cfg.socket),
+            core: matches!(runtime, RuntimeArg::Core),
+            mint_socket: self.mint_socket.or(cfg.mint_socket),
+            osewa_bin: self.osewa_bin.or(cfg.osewa_bin),
+            server_key: self.server_key,
+            device_prefix: self.device_prefix,
+            board_url: self.board_url.or(cfg.board_url),
+            board_cli: Some(self.board_cli.or(cfg.board_cli).unwrap_or_else(|| PathBuf::from("vb"))),
+            hermes_home,
+            agents_config: self.agents_config.or(cfg.agents_config),
+            push_outbox: self.push_outbox,
+            fcm_service_account: self.fcm_service_account,
+            driver_workers: self.driver_workers,
+            driver_kinds: self.driver_kinds,
+            a2a_socket: self.a2a_socket.or(cfg.a2a_socket),
+        })
+    }
 }
 
 /// `tui`: the Herdr TUI server (`--session` names it). `core`: herdr-core
@@ -408,14 +463,17 @@ enum RuntimeArg {
 
 #[derive(Debug, Args)]
 struct PairArgs {
-    /// osewa or SSH server address to put in the code.
-    #[arg(long)]
+    /// Config file path, instead of ~/.config/redil/config.toml. Env: REDIL_CONFIG.
+    #[arg(long, env = "REDIL_CONFIG", value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// osewa or SSH server address to put in the code. Env: REDIL_ADDR.
+    #[arg(long, env = "REDIL_ADDR")]
     addr: Option<String>,
-    /// Pairing URL to put in the code.
-    #[arg(long)]
+    /// Pairing URL to put in the code. Env: REDIL_PAIR_URL.
+    #[arg(long, env = "REDIL_PAIR_URL")]
     pair_url: Option<String>,
-    /// Host name to put in the code.
-    #[arg(long)]
+    /// Host name to put in the code. Env: REDIL_HOST_NAME.
+    #[arg(long, env = "REDIL_HOST_NAME")]
     host: Option<String>,
     /// Local-only token socket of the running serve.
     #[arg(long)]
@@ -436,61 +494,54 @@ struct PairArgs {
 
 #[derive(Debug, Args)]
 struct MirrorArgs {
+    /// Config file path, instead of ~/.config/redil/config.toml. Env: REDIL_CONFIG.
+    #[arg(long, env = "REDIL_CONFIG", value_name = "PATH")]
+    config: Option<PathBuf>,
     /// herdr pane to mirror, e.g. w1:p1.
     pane: String,
-    #[arg(long, default_value = "pi")]
-    session: String,
+    #[arg(long, env = "REDIL_SESSION")]
+    session: Option<String>,
     /// herdr socket, instead of deriving it from the session name.
     #[arg(long)]
     socket: Option<PathBuf>,
     /// Let an attached phone size this pane while it stays connected.
     #[arg(long)]
     phone_size: bool,
-    /// Which terminal runtime the pane lives in.
-    #[arg(long, value_enum, default_value_t = RuntimeArg::Tui)]
-    runtime: RuntimeArg,
+    /// Which terminal runtime the pane lives in (default: `tui`).
+    #[arg(long, value_enum)]
+    runtime: Option<RuntimeArg>,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Init(args) => {
+            let path = match args.path {
+                Some(path) => path,
+                None => config::default_path()?,
+            };
+            config::write_starter(&path, args.force)?;
+            println!("wrote {}", path.display());
+            Ok(())
+        }
         Command::Serve(args) => {
             let args = *args;
-            let hermes_home = args.hermes_home(std::env::var_os("HOME").map(PathBuf::from).as_deref())?;
+            let cfg = config::load(args.config.as_deref())?;
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let options = args.into_options(cfg, home.as_deref())?;
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
-            runtime.block_on(serve::run(serve::ServeOptions {
-                session: args.session,
-                host_name: args.host_name,
-                gateway_port: args.gateway_port,
-                pair_port: args.pair_port,
-                addr: args.addr,
-                pair_url: args.pair_url,
-                socket: args.socket,
-                core: matches!(args.runtime, RuntimeArg::Core),
-                mint_socket: args.mint_socket,
-                osewa_bin: args.osewa_bin,
-                server_key: args.server_key,
-                device_prefix: args.device_prefix,
-                board_url: args.board_url,
-                board_cli: Some(args.board_cli),
-                hermes_home,
-                agents_config: args.agents_config,
-                push_outbox: args.push_outbox,
-                fcm_service_account: args.fcm_service_account,
-                driver_workers: args.driver_workers,
-                driver_kinds: args.driver_kinds,
-                a2a_socket: args.a2a_socket,
-            }))
+            runtime.block_on(serve::run(options))
         }
         Command::Pair(args) => {
+            let cfg = config::load(args.config.as_deref())?;
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
             runtime.block_on(pair::run(pair::PairOptions {
-                addr: args.addr,
-                pair_url: args.pair_url,
-                host: args.host,
-                mint_socket: args.mint_socket,
+                addr: args.addr.or(cfg.addr),
+                pair_url: args.pair_url.or(cfg.pair_url),
+                host: args.host.or(cfg.host_name),
+                mint_socket: args.mint_socket.or(cfg.mint_socket),
                 ssh: args.ssh,
                 ssh_port: args.ssh_port,
                 ssh_user: args.ssh_user,
@@ -509,15 +560,22 @@ fn main() -> Result<()> {
             std::process::exit(answer.exit);
         }
         Command::Mirror(args) => {
+            let cfg = config::load(args.config.as_deref())?;
+            let session = args.session.or(cfg.session).unwrap_or_else(|| "default".to_owned());
+            let socket = args.socket.or(cfg.socket);
+            let runtime_arg = args.runtime.unwrap_or(match cfg.runtime {
+                Some(config::RuntimeKind::Core) => RuntimeArg::Core,
+                Some(config::RuntimeKind::Tui) | None => RuntimeArg::Tui,
+            });
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
-            match args.runtime {
-                RuntimeArg::Tui => runtime.block_on(mirror::run(&args.session, &args.pane, args.socket, args.phone_size)),
+            match runtime_arg {
+                RuntimeArg::Tui => runtime.block_on(mirror::run(&session, &args.pane, socket, args.phone_size)),
                 RuntimeArg::Core => {
-                    let socket = match args.socket {
+                    let socket = match socket {
                         Some(socket) => socket,
-                        None => hc::socket_path(&args.session)?,
+                        None => hc::socket_path(&session)?,
                     };
                     runtime.block_on(mirror::run_core(socket, &args.pane, args.phone_size))
                 }
@@ -648,7 +706,9 @@ mod tests {
 
     fn home_of(extra: &[&str]) -> Result<Option<hc::HermesHome>> {
         let argv: Vec<&str> = ["--runtime", "core"].into_iter().chain(extra.iter().copied()).collect();
-        serve(&argv).expect("the flags parse").hermes_home(Some(Path::new("/home/op")))
+        let args = serve(&argv).expect("the flags parse");
+        let runtime = args.resolved_runtime(&config::Config::default());
+        args.hermes_home(runtime, Some(Path::new("/home/op")))
     }
 
     #[test]
@@ -728,7 +788,53 @@ mod tests {
             assert!(home_of(&bad).is_err(), "{bad:?} is refused");
         }
         let tui = serve(&["--hermes-home", "/srv/h", "--hermes-gateway-lock-dir", "/srv/l"]).expect("the flags parse");
-        assert!(tui.hermes_home(None).is_err(), "herdr's runtime cannot carry the environment");
+        let runtime = tui.resolved_runtime(&config::Config::default());
+        assert!(tui.hermes_home(runtime, None).is_err(), "herdr's runtime cannot carry the environment");
+    }
+
+    #[test]
+    fn init_subcommand_parses_path_and_force() {
+        let bare = Cli::try_parse_from(["redil", "init"]).expect("init parses");
+        assert!(matches!(bare.command, Command::Init(InitArgs { path: None, force: false })));
+        let custom = Cli::try_parse_from(["redil", "init", "--path", "/tmp/c.toml", "--force"]).expect("init flags parse");
+        match custom.command {
+            Command::Init(args) => {
+                assert_eq!(args.path, Some(PathBuf::from("/tmp/c.toml")));
+                assert!(args.force);
+            }
+            _ => unreachable!("expected init"),
+        }
+    }
+
+    #[test]
+    fn serve_options_prefer_cli_over_config_over_defaults() {
+        let cfg = config::Config {
+            session: Some("work".into()),
+            host_name: Some("from-cfg".into()),
+            addr: Some("100.64.0.1:7322".into()),
+            pair_url: Some("https://host.example:8455/pair".into()),
+            runtime: Some(config::RuntimeKind::Core),
+            gateway_port: Some(7500),
+            ..config::Config::default()
+        };
+        let from_cfg = serve(&[]).expect("parse").into_options(cfg.clone(), None).expect("options");
+        assert_eq!(from_cfg.session, "work");
+        assert_eq!(from_cfg.host_name, "from-cfg");
+        assert_eq!(from_cfg.addr, "100.64.0.1:7322");
+        assert_eq!(from_cfg.pair_url, "https://host.example:8455/pair");
+        assert!(from_cfg.core);
+        assert_eq!(from_cfg.gateway_port, 7500);
+        assert_eq!(from_cfg.pair_port, PAIR_PORT);
+
+        let overridden = serve(&["--session", "cli", "--host-name", "cli-host", "--runtime", "tui", "--gateway-port", "7600"])
+            .expect("parse")
+            .into_options(cfg, None)
+            .expect("options");
+        assert_eq!(overridden.session, "cli");
+        assert_eq!(overridden.host_name, "cli-host");
+        assert!(!overridden.core);
+        assert_eq!(overridden.gateway_port, 7600);
+        assert_eq!(overridden.addr, "100.64.0.1:7322");
     }
 
     #[test]

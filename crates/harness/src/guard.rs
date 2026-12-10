@@ -146,7 +146,7 @@ impl Default for Policy {
                 "fly secrets",
                 "flyctl secrets",
             ]),
-            units: own(&["osewa", "herdr", "open-design"]),
+            units: own(&["osewa", "herdr", "redil"]),
             secrets: own(&[".env", ".config/pass-cli", "credstore", ".ssh", ".aws/credentials", ".netrc", ".git-credentials"]),
         }
     }
