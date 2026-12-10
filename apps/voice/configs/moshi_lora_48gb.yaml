@@ -1,0 +1,44 @@
+# Default BF16 LoRA configuration sized for 1x L40S (48 GB) or 1x A100 (80 GB).
+model:
+  checkpoint: kyutai/moshiko-pytorch-bf16
+  frame_rate_hz: 12.5
+  audio_codebooks: 8
+  acoustic_delay_frames: 2
+  freeze_mimi: true
+  freeze_depth_transformer: true
+  event_injection_mode: inline_force_decode
+
+lora:
+  rank: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - gate_proj
+    - up_proj
+    - down_proj
+
+training:
+  precision: bf16
+  gradient_checkpointing: true
+  micro_batch_size: 2
+  gradient_accumulation_steps: 8
+  learning_rate: 1.5e-4
+  weight_decay: 0.01
+  warmup_steps: 50
+  max_steps: 1000
+  max_frames_per_sample: 750
+  replay_ratio: 0.25
+  save_every_steps: 200
+  eval_every_steps: 100
+
+loss:
+  text_weight: 1.0
+  audio_weight: 1.0
+  handoff_token_weight: 12.0
+  cancel_token_weight: 15.0
+  post_result_first_token_weight: 6.0
+  pad_token_weight: 0.1

@@ -1,0 +1,294 @@
+"""BF16 LoRA training harness targeting Moshi's Temporal Transformer.
+
+Freezes Mimi and the Depth Transformer, enables gradient checkpointing for
+48 GB L40S / 80 GB A100 portability, and supports `--dry-run` on CPU without torch.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from voice_router.schema import DEFAULT_TOKENS, ControlTokens
+from voice_router.train.dataset import ReplayMixingDataset
+from voice_router.train.loss import LossConfig, compute_masked_loss_numpy, compute_masked_loss_torch
+
+
+@dataclass
+class TrainConfig:
+    checkpoint: str = "kyutai/moshiko-pytorch-bf16"
+    freeze_mimi: bool = True
+    freeze_depth_transformer: bool = True
+    lora_rank: int = 16
+    lora_alpha: int = 32
+    lora_dropout: float = 0.05
+    target_modules: list[str] = field(
+        default_factory=lambda: [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ]
+    )
+    gradient_checkpointing: bool = True
+    micro_batch_size: int = 2
+    gradient_accumulation_steps: int = 8
+    learning_rate: float = 1.5e-4
+    weight_decay: float = 0.01
+    warmup_steps: int = 50
+    max_steps: int = 1000
+    max_frames_per_sample: int = 750
+    replay_ratio: float = 0.25
+    loss: LossConfig = field(default_factory=LossConfig)
+
+
+def _parse_scalar(raw: str) -> Any:
+    val = raw.strip()
+    if val.lower() == "true":
+        return True
+    if val.lower() == "false":
+        return False
+    try:
+        return int(val)
+    except ValueError:
+        pass
+    try:
+        return float(val)
+    except ValueError:
+        return val.strip("'\"")
+
+
+def _load_yaml_fallback(text: str) -> dict[str, Any]:
+    """Minimal nested-section YAML reader used only when PyYAML is not installed."""
+    root: dict[str, Any] = {}
+    section: str | None = None
+    list_key: str | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        if indent == 0 and stripped.endswith(":"):
+            section = stripped[:-1]
+            root[section] = {}
+            list_key = None
+        elif section is not None and stripped.startswith("- ") and list_key is not None:
+            root[section][list_key].append(_parse_scalar(stripped[2:]))
+        elif section is not None and ":" in stripped:
+            k, v = stripped.split(":", 1)
+            k = k.strip()
+            if not v.strip():
+                root[section][k] = []
+                list_key = k
+            else:
+                root[section][k] = _parse_scalar(v)
+                list_key = None
+    return root
+
+
+def load_train_config(path: Path) -> TrainConfig:
+    text = path.read_text(encoding="utf-8")
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        raw = yaml.safe_load(text) or {}
+    except ImportError:
+        raw = _load_yaml_fallback(text)
+
+    model = raw.get("model", {})
+    lora = raw.get("lora", {})
+    tr = raw.get("training", {})
+    ls = raw.get("loss", {})
+
+    return TrainConfig(
+        checkpoint=str(model.get("checkpoint", TrainConfig.checkpoint)),
+        freeze_mimi=bool(model.get("freeze_mimi", True)),
+        freeze_depth_transformer=bool(model.get("freeze_depth_transformer", True)),
+        lora_rank=int(lora.get("rank", 16)),
+        lora_alpha=int(lora.get("alpha", 32)),
+        lora_dropout=float(lora.get("dropout", 0.05)),
+        target_modules=list(lora.get("target_modules", TrainConfig().target_modules)),
+        gradient_checkpointing=bool(tr.get("gradient_checkpointing", True)),
+        micro_batch_size=int(tr.get("micro_batch_size", 2)),
+        gradient_accumulation_steps=int(tr.get("gradient_accumulation_steps", 8)),
+        learning_rate=float(tr.get("learning_rate", 1.5e-4)),
+        weight_decay=float(tr.get("weight_decay", 0.01)),
+        warmup_steps=int(tr.get("warmup_steps", 50)),
+        max_steps=int(tr.get("max_steps", 1000)),
+        max_frames_per_sample=int(tr.get("max_frames_per_sample", 750)),
+        replay_ratio=float(tr.get("replay_ratio", 0.25)),
+        loss=LossConfig(
+            text_weight=float(ls.get("text_weight", 1.0)),
+            audio_weight=float(ls.get("audio_weight", 1.0)),
+            handoff_token_weight=float(ls.get("handoff_token_weight", 12.0)),
+            cancel_token_weight=float(ls.get("cancel_token_weight", 15.0)),
+            post_result_first_token_weight=float(ls.get("post_result_first_token_weight", 6.0)),
+            pad_token_weight=float(ls.get("pad_token_weight", 0.1)),
+        ),
+    )
+
+
+def run_dry_run(
+    shard_dir: Path,
+    cfg: TrainConfig,
+    steps: int = 5,
+    seed: int = 7,
+    tokens: ControlTokens = DEFAULT_TOKENS,
+) -> dict[str, float]:
+    """Verify data loading, replay mixing, and masked loss on CPU without torch."""
+    ds = ReplayMixingDataset(
+        shard_dir=shard_dir,
+        replay_ratio=cfg.replay_ratio,
+        max_frames=cfg.max_frames_per_sample,
+    )
+    rng = np.random.default_rng(seed)
+    vocab_size = tokens.result_end_id + 16
+    losses: list[float] = []
+    replay_count = 0
+    total_samples = 0
+
+    for step in range(steps):
+        batch = ds.sample_batch(cfg.micro_batch_size, rng)
+        bsz, t_len = batch.agent_text_tokens.shape
+        # Small synthetic logits just to exercise the masked loss math end-to-end.
+        fake_logits = rng.standard_normal((bsz, t_len, vocab_size)).astype(np.float32) * 0.05
+        metrics = compute_masked_loss_numpy(
+            text_logits=fake_logits,
+            agent_text_tokens=batch.agent_text_tokens,
+            system_event_mask=batch.system_event_mask,
+            cfg=cfg.loss,
+            tokens=tokens,
+        )
+        losses.append(metrics["total_loss"])
+        replay_count += sum(1 for r in batch.is_replay if r)
+        total_samples += bsz
+        print(
+            f"[dry-run step {step + 1}/{steps}] "
+            f"loss={metrics['total_loss']:.4f} "
+            f"active_weight={metrics['active_text_weight']:.1f} "
+            f"episodes={batch.episode_ids}"
+        )
+
+    return {
+        "mean_loss": float(np.mean(losses)),
+        "observed_replay_ratio": replay_count / max(total_samples, 1),
+    }
+
+
+def run_gpu_training(
+    shard_dir: Path,
+    cfg: TrainConfig,
+    out_dir: Path,
+    tokens: ControlTokens = DEFAULT_TOKENS,
+) -> None:
+    """Attach LoRA to Moshi's Temporal Transformer and run BF16 training."""
+    try:
+        import torch
+        from huggingface_hub import hf_hub_download
+        from moshi.models import loaders
+        from peft import LoraConfig, get_peft_model
+    except ImportError as exc:
+        raise RuntimeError(
+            "GPU LoRA training requires `pip install -e '.[train]'` (torch, moshi, peft)."
+        ) from exc
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    moshi_weight = hf_hub_download(loaders.DEFAULT_REPO, loaders.MOSHI_NAME)
+    lm = loaders.get_moshi_lm(moshi_weight, device=device)
+    lm.to(dtype=torch.bfloat16)
+
+    for param in lm.parameters():
+        param.requires_grad_(False)
+
+    if cfg.gradient_checkpointing and hasattr(lm.transformer, "gradient_checkpointing_enable"):
+        lm.transformer.gradient_checkpointing_enable()
+
+    lora_cfg = LoraConfig(
+        r=cfg.lora_rank,
+        lora_alpha=cfg.lora_alpha,
+        lora_dropout=cfg.lora_dropout,
+        target_modules=cfg.target_modules,
+        bias="none",
+    )
+    # Apply LoRA exclusively to the Temporal Transformer; Depth Transformer remains frozen.
+    lm.transformer = get_peft_model(lm.transformer, lora_cfg)
+    lm.train()
+
+    trainable = [p for p in lm.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable, lr=cfg.learning_rate, weight_decay=cfg.weight_decay)
+    ds = ReplayMixingDataset(
+        shard_dir=shard_dir,
+        replay_ratio=cfg.replay_ratio,
+        max_frames=cfg.max_frames_per_sample,
+    )
+    rng = np.random.default_rng(42)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    optimizer.zero_grad(set_to_none=True)
+    for step in range(1, cfg.max_steps + 1):
+        accum_loss = 0.0
+        for _ in range(cfg.gradient_accumulation_steps):
+            batch = ds.sample_batch(cfg.micro_batch_size, rng)
+            text_tgt = torch.from_numpy(batch.agent_text_tokens).to(device)
+            event_mask = torch.from_numpy(batch.system_event_mask).to(device)
+            user_codes = torch.from_numpy(batch.user_audio_codes).to(device)
+            agent_codes = torch.from_numpy(batch.agent_audio_codes).to(device)
+
+            # Moshi LM expects concatenated [text, agent_audio, user_audio] codes [B, 1+2K, T].
+            codes = torch.cat([text_tgt.unsqueeze(1), agent_codes, user_codes], dim=1)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(device == "cuda")):
+                out = lm.forward_codes(codes)
+                loss, metrics = compute_masked_loss_torch(
+                    text_logits=out.text_logits,
+                    agent_text_tokens=text_tgt,
+                    system_event_mask=event_mask,
+                    audio_logits=getattr(out, "logits", None),
+                    agent_audio_codes=agent_codes,
+                    cfg=cfg.loss,
+                    tokens=tokens,
+                )
+                (loss / cfg.gradient_accumulation_steps).backward()
+                accum_loss += metrics["total_loss"] / cfg.gradient_accumulation_steps
+
+        torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+
+        if step % 10 == 0 or step == 1:
+            print(f"[step {step}/{cfg.max_steps}] loss={accum_loss:.4f}")
+
+    lm.transformer.save_pretrained(str(out_dir))
+    (out_dir / "train_config.json").write_text(json.dumps(cfg.__dict__, default=str, indent=2), encoding="utf-8")
+    print(f"Saved Temporal Transformer LoRA adapter to {out_dir}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Train Moshi Temporal Transformer LoRA.")
+    parser.add_argument("--shards", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--out", type=Path, default=Path("work/ckpt"))
+    parser.add_argument("--dry-run", action="store_true", help="Run CPU smoke loop without torch")
+    parser.add_argument("--dry-run-steps", type=int, default=4)
+    args = parser.parse_args(argv)
+
+    cfg = load_train_config(args.config)
+    if args.dry_run:
+        summary = run_dry_run(args.shards, cfg, steps=args.dry_run_steps)
+        print(f"Dry-run summary: {json.dumps(summary)}")
+        return 0
+
+    run_gpu_training(args.shards, cfg, args.out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
