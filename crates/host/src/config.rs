@@ -60,25 +60,34 @@ impl Config {
 
 /// Starter config written by `redil init`.
 pub const STARTER: &str = r#"# Redil host configuration (~/.config/redil/config.toml)
-# CLI flags and REDIL_* environment variables override values set here.
+# SETUP.md in the Redil repository explains every step and every setting.
+# Command-line flags and REDIL_* environment variables override what is set here.
 
-# herdr session name (default: "default")
+# The herdr-core session whose agents the phone shows (HC_SESSION for `hc`).
 session = "default"
 
-# Name shown in the app (default: system hostname)
-# host_name = "my-workstation"
+# The name the app shows for this computer (default: its hostname).
+# host_name = "Home desktop"
 
-# Required for QR pairing (`redil pair`); optional if pairing manually over SSH.
+# Pairing: both go into the code `redil pair` shows, so a new phone can find
+# this computer. Without them `redil pair` cannot make a usable code.
+#
+# addr: where the phone connects, this computer's Tailscale IP (`tailscale ip -4`)
+# and osewa's port. For SSH pairing (`redil pair --ssh`) the SSH port is used instead.
 # addr = "100.64.0.1:7322"
-# pair_url = "https://my-host.ts.net:8455/pair"
+#
+# pair_url: the HTTPS address the phone sends its key to once, when it pairs.
+# Publish it with `tailscale serve --bg --https=8455 http://127.0.0.1:7462`.
+# pair_url = "https://my-host.tail1234.ts.net:8455/pair"
 
-# Optional overrides:
-# runtime = "tui"          # "tui" or "core"
-# gateway_port = 7461
-# pair_port = 7462
-# osewa_bin = "~/.local/bin/osewa"
-# board_url = "http://127.0.0.1:4100/api/board"
-# agents_config = "~/.config/redil/agents.toml"
+# Rarely needed; the settings above are all a first setup needs.
+# runtime = "tui"                          # read the herdr app instead of herdr-core
+# gateway_port = 7461                      # change only if the port is taken
+# pair_port = 7462                         # keep in step with the `tailscale serve` above
+# mint_socket = "~/.local/state/redil/pair.sock"   # needed on macOS (no XDG_RUNTIME_DIR)
+# osewa_bin = "~/.local/bin/osewa"         # the osewa that enrolls phones
+# agents_config = "~/.config/redil/agents.toml"    # harness and model new agents start on
+# board_url = "http://127.0.0.1:4100/api/board"    # a local Board (advanced)
 "#;
 
 /// Default config file path: `$XDG_CONFIG_HOME/redil/config.toml`, else `$HOME/.config/redil/config.toml`.
@@ -149,6 +158,21 @@ mod tests {
         assert_eq!(cfg.session.as_deref(), Some("default"));
         assert_eq!(cfg.addr, None);
         assert_eq!(cfg.pair_url, None);
+    }
+
+    #[test]
+    fn starter_examples_name_real_settings() {
+        let uncommented: String = STARTER
+            .lines()
+            .map(|line| match line.strip_prefix("# ") {
+                Some(rest) if rest.split_once(" = ").is_some_and(|(key, _)| key.chars().all(|c| c.is_ascii_lowercase() || c == '_')) => rest,
+                _ => line,
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let cfg: Config = toml::from_str(&uncommented).expect("every example in the starter is a setting");
+        assert_eq!(cfg.addr.as_deref(), Some("100.64.0.1:7322"));
+        assert_eq!(cfg.mint_socket, Some(PathBuf::from("~/.local/state/redil/pair.sock")));
     }
 
     #[test]

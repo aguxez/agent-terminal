@@ -7631,7 +7631,7 @@ mod tests {
         assert_eq!(argv[2], "{pane}");
         assert_eq!(argv[3], "--session");
         assert_eq!(argv[4], "at-test");
-        assert_eq!(argv.len(), 5, "a TUI host's mirror needs no runtime flag");
+        assert_eq!(argv[5..], ["--runtime", "tui"], "core is the default, so a TUI host's mirror says so");
         let core = CoreRuntime::new(hc::Client::new("/run/user/1/herdr-core/s.sock".into()));
         let argv = mirror_argv("s", &core);
         assert_eq!(argv[5..], ["--runtime", "core", "--socket", "/run/user/1/herdr-core/s.sock"]);

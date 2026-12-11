@@ -57,7 +57,7 @@ impl Runtime for TuiRuntime {
     }
 
     fn mirror_args(&self, _session: &str) -> Vec<String> {
-        Vec::new()
+        vec!["--runtime".to_owned(), "tui".to_owned()]
     }
 
     fn snapshot<'a>(&'a self) -> BoxFuture<'a, Result<RuntimeFleet>> {

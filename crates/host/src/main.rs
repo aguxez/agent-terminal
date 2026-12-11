@@ -322,7 +322,7 @@ struct ServeArgs {
     /// herdr socket, instead of deriving it from the session name.
     #[arg(long)]
     socket: Option<PathBuf>,
-    /// Which terminal runtime the session lives in (default: `tui`).
+    /// Which terminal runtime the session lives in (default: `core`).
     #[arg(long, value_enum)]
     runtime: Option<RuntimeArg>,
     /// Local-only token socket, instead of $XDG_RUNTIME_DIR/redil/pair.sock.
@@ -395,8 +395,8 @@ struct ServeArgs {
 impl ServeArgs {
     fn resolved_runtime(&self, cfg: &config::Config) -> RuntimeArg {
         self.runtime.unwrap_or(match cfg.runtime {
-            Some(config::RuntimeKind::Core) => RuntimeArg::Core,
-            Some(config::RuntimeKind::Tui) | None => RuntimeArg::Tui,
+            Some(config::RuntimeKind::Tui) => RuntimeArg::Tui,
+            Some(config::RuntimeKind::Core) | None => RuntimeArg::Core,
         })
     }
 
@@ -507,7 +507,7 @@ struct MirrorArgs {
     /// Let an attached phone size this pane while it stays connected.
     #[arg(long)]
     phone_size: bool,
-    /// Which terminal runtime the pane lives in (default: `tui`).
+    /// Which terminal runtime the pane lives in (default: `core`).
     #[arg(long, value_enum)]
     runtime: Option<RuntimeArg>,
 }
@@ -564,8 +564,8 @@ fn main() -> Result<()> {
             let session = args.session.or(cfg.session).unwrap_or_else(|| "default".to_owned());
             let socket = args.socket.or(cfg.socket);
             let runtime_arg = args.runtime.unwrap_or(match cfg.runtime {
-                Some(config::RuntimeKind::Core) => RuntimeArg::Core,
-                Some(config::RuntimeKind::Tui) | None => RuntimeArg::Tui,
+                Some(config::RuntimeKind::Tui) => RuntimeArg::Tui,
+                Some(config::RuntimeKind::Core) | None => RuntimeArg::Core,
             });
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -787,7 +787,7 @@ mod tests {
         ] {
             assert!(home_of(&bad).is_err(), "{bad:?} is refused");
         }
-        let tui = serve(&["--hermes-home", "/srv/h", "--hermes-gateway-lock-dir", "/srv/l"]).expect("the flags parse");
+        let tui = serve(&["--runtime", "tui", "--hermes-home", "/srv/h", "--hermes-gateway-lock-dir", "/srv/l"]).expect("the flags parse");
         let runtime = tui.resolved_runtime(&config::Config::default());
         assert!(tui.hermes_home(runtime, None).is_err(), "herdr's runtime cannot carry the environment");
     }
@@ -835,6 +835,12 @@ mod tests {
         assert!(!overridden.core);
         assert_eq!(overridden.gateway_port, 7600);
         assert_eq!(overridden.addr, "100.64.0.1:7322");
+
+        let unset = serve(&[]).expect("parse").into_options(config::Config::default(), None).expect("options");
+        assert!(unset.core, "herdr-core is the default runtime");
+        let tui_in_file = config::Config { runtime: Some(config::RuntimeKind::Tui), ..config::Config::default() };
+        let tui = serve(&[]).expect("parse").into_options(tui_in_file, None).expect("options");
+        assert!(!tui.core, "the file can still choose the herdr app");
     }
 
     #[test]
