@@ -887,6 +887,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       // draws one column, header and foot included (decision BD).
       child: AtPaneSeat(
         localDocked: switcherDocked && switcherOpen,
+        still: switcherColumnSnaps,
         child: AtColumn(
         child: SafeArea(
         bottom: false,

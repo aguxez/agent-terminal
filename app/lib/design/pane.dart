@@ -43,12 +43,13 @@ class AtPaneScope extends InheritedWidget {
   bool updateShouldNotify(AtPaneScope old) => old.docked != docked;
 }
 
-/// The column a screen gives up while a pane is docked, animated. Zero on a
-/// phone, and zero whenever nothing is docked.
+/// The column a screen gives up while a pane is docked, animated unless
+/// [still]. Zero on a phone, and zero whenever nothing is docked.
 class AtPaneSeat extends StatelessWidget {
-  const AtPaneSeat({super.key, this.localDocked = false, required this.child});
+  const AtPaneSeat({super.key, this.localDocked = false, this.still = false, required this.child});
 
   final bool localDocked;
+  final bool still;
   final Widget child;
 
   @override
@@ -63,7 +64,7 @@ class AtPaneSeat extends StatelessWidget {
             : 0.0;
         return AnimatedPadding(
           padding: EdgeInsets.only(right: seat),
-          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tEnter,
+          duration: still || MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tEnter,
           curve: AtMotion.easeOut,
           child: child,
         );

@@ -162,11 +162,12 @@ void main() {
       const y = 350.0;
 
       var finger = await tester.startGesture(Offset(seam + 10, y));
-      await finger.moveBy(const Offset(20, 0));
+      await finger.moveBy(const Offset(9, 0));
       await tester.pump();
-      await finger.moveBy(const Offset(70, 0));
+      expect(tester.getTopLeft(panel).dx, closeTo(seam + 9, 0.01), reason: 'it moves at the 8px lock, losing none of it');
+      await finger.moveBy(const Offset(81, 0));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(tester.getTopLeft(panel).dx, closeTo(seam + 70, 0.01));
+      expect(tester.getTopLeft(panel).dx, closeTo(seam + 90, 0.01));
       await finger.cancel();
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(panel).dx, seam);
@@ -214,7 +215,7 @@ void main() {
         finger = await tester.startGesture(Offset(from, 350));
         await move(20 * towards);
         // The pane's travel from where this drag found it, 140 px to count.
-        await move(130 * towards);
+        await move(110 * towards);
         expect(haptics, isEmpty);
         await move(20 * towards);
         expect(haptics, [tick]);
@@ -232,6 +233,37 @@ void main() {
       expect(panel, findsNothing);
       await drag(1180, -1);
       expect(tester.getTopLeft(panel).dx, seam);
+    });
+
+    testWidgets('a flung dock leaves at the finger\'s speed and the log takes the column at once', (tester) async {
+      const size = Size(1203, 752);
+      // The same 100px, short of 140, so only the speed differs.
+      Future<double> travelled(int msPerStep) async {
+        await _open(tester, size);
+        final panel = find.byType(PaneSwitcher);
+        final seam = tester.getTopLeft(panel).dx;
+        var at = Duration.zero;
+        final finger = await tester.startGesture(Offset(seam + 10, 350));
+        for (var i = 0; i < 5; i++) {
+          at += Duration(milliseconds: msPerStep);
+          await finger.moveBy(const Offset(20, 0), timeStamp: at);
+          await tester.pump();
+        }
+        final from = tester.getTopLeft(panel).dx;
+        await finger.up(timeStamp: at);
+        await tester.pump();
+        expect(tester.getRect(find.byType(CustomScrollView)).width, size.width, reason: 'no relayout per frame');
+        await tester.pump(const Duration(milliseconds: 32));
+        final moved = tester.getTopLeft(panel).dx - from;
+        await tester.pumpAndSettle();
+        expect(panel, findsNothing);
+        await tester.pumpWidget(const SizedBox());
+        return moved;
+      }
+
+      final slow = await travelled(25);
+      final fast = await travelled(5);
+      expect(fast, greaterThan(slow + 20));
     });
 
     testWidgets('a short flick opens the dock inside the system Back inset', (tester) async {

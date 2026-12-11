@@ -6,6 +6,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -16,7 +17,9 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
+import 'page_turn.dart' show sideFlick, sideSpring;
 import 'pane_switcher.dart';
+import 'surface.dart';
 
 const paneSwitcherGlyphKey = ValueKey('pane switcher glyph');
 
@@ -67,9 +70,11 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
     reverseDuration: AtMotion.tExit,
   );
   bool _draggingDock = false;
-  double _dockDragFrom = 0;
   double _dockDragDx = 0;
-  bool _dockArmed = false;
+
+  /// A swipe shut it: the column goes back at once, under the leaving pane,
+  /// rather than laying the screen out again on every frame of the spring.
+  bool switcherColumnSnaps = false;
 
   static const _dockSwipeDistance = 140.0;
   static const _dockSwipeTarget = 44.0;
@@ -114,7 +119,10 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
     final at = docked ? 1.0 : 0.0;
     _draggingDock = false;
     if (switcherOpen == docked && switcherMotion.value == 0 && _dock.value == at) return;
-    setState(() => switcherOpen = docked);
+    setState(() {
+      switcherOpen = docked;
+      switcherColumnSnaps = false;
+    });
     switcherMotion.value = 0;
     _dock.value = at;
   }
@@ -216,6 +224,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
 
   void _moveDock({required double to}) {
     _draggingDock = false;
+    switcherColumnSnaps = false;
     if (MediaQuery.disableAnimationsOf(context)) {
       _dock.value = to;
       return;
@@ -225,33 +234,32 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
         : _dock.animateBack(0, curve: AtMotion.easeOut));
   }
 
-  void _startDockDrag(double width) {
+  SurfaceGesture _dockCarry(double width) {
     _dock.stop();
     _draggingDock = true;
-    _dockDragFrom = _dock.value;
     _dockDragDx = 0;
-    // A pane caught mid-spring may start past the point: nothing was crossed.
-    _dockArmed = _dockOpensAt(width) != switcherOpen;
+    return _DockCarry(
+      carried: (1 - _dock.value) * width,
+      onUpdate: (travel, dx) {
+        if (!_draggingDock) return;
+        _dockDragDx = dx;
+        _dock.value = 1 - travel / width;
+      },
+      onSettle: (velocity) => _endDockDrag(velocity, width),
+      onCancel: () => _settleDockDrag(switcherOpen, 0),
+    );
   }
 
-  /// Whether letting go here, without a flick, leaves the pane open.
-  bool _dockOpensAt(double width) => switcherOpen
-      ? (1 - _dock.value) * width <= _dockSwipeDistance
-      : _dock.value * width > _dockSwipeDistance;
-
-  void _updateDockDrag(double dx, double width) {
-    if (!_draggingDock) return;
-    _dockDragDx += dx;
-    _dock.value = _dockDragFrom - _dockDragDx / width;
-    final armed = _dockOpensAt(width) != switcherOpen;
-    if (armed && !_dockArmed) unawaited(HapticFeedback.selectionClick());
-    _dockArmed = armed;
-  }
+  /// Whether letting go [travel] px right of open, without a flick, leaves
+  /// the pane open.
+  bool _dockOpensAt(double travel, double width) => switcherOpen
+      ? travel <= _dockSwipeDistance
+      : width - travel > _dockSwipeDistance;
 
   void _endDockDrag(double velocity, double width) {
     if (!_draggingDock) return;
-    final flicked = velocity.abs() >= _flick && velocity.sign == _dockDragDx.sign;
-    final open = flicked ? velocity < 0 : _dockOpensAt(width);
+    final flicked = velocity.abs() >= sideFlick && velocity.sign == _dockDragDx.sign;
+    final open = flicked ? velocity < 0 : _dockOpensAt((1 - _dock.value) * width, width);
     _settleDockDrag(open, -velocity / width);
   }
 
@@ -260,16 +268,14 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
     _draggingDock = false;
     if (switcherOpen != open) {
       if (open) FocusManager.instance.primaryFocus?.unfocus();
-      setState(() => switcherOpen = open);
+      setState(() {
+        switcherOpen = open;
+        switcherColumnSnaps = !open;
+      });
     }
     final target = open ? 1.0 : 0.0;
     if (_dock.value == target) return;
-    springTo(
-      _dock,
-      target,
-      velocity,
-      SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 1),
-    );
+    springTo(_dock, target, velocity, sideSpring);
   }
 
   void _moveSwitcher(double to, Duration duration, Curve curve) {
@@ -370,19 +376,23 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
     final windowWidth = MediaQuery.sizeOf(context).width;
     final width = atPaneWidth(windowWidth);
     final backInset = MediaQuery.systemGestureInsetsOf(context).right;
-    return AnimatedBuilder(
+    // A frame of a drag or a spring repaints the pane's layer, never the
+    // screen beside it or the list inside it.
+    return RepaintBoundary(child: AnimatedBuilder(
       animation: _dock,
-      child: SizedBox(
-        width: width,
-        height: double.infinity,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: AtColors.paper,
-            border: Border(left: BorderSide(color: AtColors.line)),
-          ),
-          child: SafeArea(
-            left: false,
-            child: _switcher(docked: true),
+      child: RepaintBoundary(
+        child: SizedBox(
+          width: width,
+          height: double.infinity,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: AtColors.paper,
+              border: Border(left: BorderSide(color: AtColors.line)),
+            ),
+            child: SafeArea(
+              left: false,
+              child: _switcher(docked: true),
+            ),
           ),
         ),
       ),
@@ -410,19 +420,25 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
               width: _dockSwipeTarget,
               top: 0,
               bottom: 0,
-              child: GestureDetector(
+              child: RawGestureDetector(
                 behavior: HitTestBehavior.translucent,
                 excludeFromSemantics: true,
-                onHorizontalDragStart: (_) => _startDockDrag(width),
-                onHorizontalDragUpdate: (details) => _updateDockDrag(details.delta.dx, width),
-                onHorizontalDragEnd: (details) => _endDockDrag(details.velocity.pixelsPerSecond.dx, width),
-                onHorizontalDragCancel: () => _settleDockDrag(switcherOpen, 0),
+                gestures: <Type, GestureRecognizerFactory>{
+                  SurfaceSwipe: GestureRecognizerFactoryWithHandlers<SurfaceSwipe>(
+                    // A mouse drags the edge too: there is no text under it to select.
+                    () => SurfaceSwipe(dir: 1, eitherWay: true, supportedDevices: PointerDeviceKind.values.toSet()),
+                    (swipe) => swipe
+                      ..begin = (() => _dockCarry(width))
+                      ..width = (() => width)
+                      ..armedAt = ((travel) => _dockOpensAt(travel, width) != switcherOpen),
+                  ),
+                },
               ),
             ),
           ],
         );
       },
-    );
+    ));
   }
 
   Widget _sheetLayer() => AnimatedBuilder(
@@ -489,4 +505,26 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
       ));
     },
   );
+}
+
+/// A finger on the docked pane's edge.
+class _DockCarry implements SurfaceGesture {
+  _DockCarry({required this.carried, required this.onUpdate, required this.onSettle, required this.onCancel});
+
+  @override
+  final double carried;
+
+  /// Px right of open, and how far of that this finger has gone.
+  final void Function(double travel, double dx) onUpdate;
+  final ValueChanged<double> onSettle;
+  final VoidCallback onCancel;
+
+  @override
+  void update(double travel) => onUpdate(travel, travel - carried);
+
+  @override
+  void settle({required bool lands, required double velocity}) => onSettle(velocity);
+
+  @override
+  void cancel() => onCancel();
 }

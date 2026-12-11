@@ -48,13 +48,23 @@ abstract interface class SurfaceGesture {
 
 /// One finger going [dir] sideways: it claims the touch at the first
 /// [surfaceLock] px when they go that way and ticks once at the arming share.
-/// A touch that goes any other way is left to scrolls and taps.
+/// A touch that goes any other way is left to scrolls and taps. [eitherWay]
+/// claims both sides, with travel and velocity still measured along [dir].
 class SurfaceSwipe extends OneSequenceGestureRecognizer {
   // A mouse drag selects text on a desktop; only a finger or pen swipes.
-  SurfaceSwipe({required this.dir, super.debugOwner})
-    : super(supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus, PointerDeviceKind.invertedStylus});
+  SurfaceSwipe({
+    required this.dir,
+    this.eitherWay = false,
+    super.debugOwner,
+    super.supportedDevices = const {PointerDeviceKind.touch, PointerDeviceKind.stylus, PointerDeviceKind.invertedStylus},
+  });
 
   final int dir;
+  final bool eitherWay;
+
+  /// Whether letting go at [travel] px would count, where that is not the
+  /// share [sideArmAt] of the way.
+  bool Function(double travel)? armedAt;
 
   /// The thing this swipe moves; null leaves the touch alone.
   SurfaceGesture? Function() begin = _nothing;
@@ -94,7 +104,7 @@ class SurfaceSwipe extends OneSequenceGestureRecognizer {
       _at = event.position;
       _tracker.add(event.position, event.timeStamp);
       if (!_locked) {
-        switch (lockSwipe(_at - _from, dir: dir)) {
+        switch (lockSwipe(_at - _from, dir: eitherWay ? (_at.dx < _from.dx ? -1 : 1) : dir)) {
           case SwipeAxis.undecided:
             return;
           case SwipeAxis.other:
@@ -134,15 +144,20 @@ class SurfaceSwipe extends OneSequenceGestureRecognizer {
 
   double _travel(SurfaceGesture moving) => math.max(0, moving.carried + dir * (_at.dx - _from.dx));
 
+  bool _arms(double travel) => armedAt?.call(travel) ?? travel >= sideArmAt * math.max(width(), 1);
+
   void _move() {
+    final caught = _moving == null;
     final moving = _moving ??= begin();
     if (moving == null) {
       resolve(GestureDisposition.rejected);
       _end();
       return;
     }
+    // Caught past the point: nothing was crossed.
+    if (caught) _armed = _arms(moving.carried);
     final travel = _travel(moving);
-    final armed = travel >= sideArmAt * math.max(width(), 1);
+    final armed = _arms(travel);
     if (armed && !_armed) unawaited(HapticFeedback.selectionClick());
     _armed = armed;
     moving.update(travel);

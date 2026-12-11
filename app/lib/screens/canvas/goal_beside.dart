@@ -60,8 +60,9 @@ class _GoalBesideState extends State<GoalBeside> with SingleTickerProviderStateM
   double _taken = 0;
   int _leaving = 0;
 
-  /// The speed of the swipe that is closing the pane, px/s.
-  double? _thrown;
+  /// The spring of the swipe that is closing the pane, started as the finger
+  /// let go rather than a rebuild later.
+  TickerFuture? _thrown;
   ModalRoute<Object?>? _route;
   final _back = BesideBack();
 
@@ -116,17 +117,20 @@ class _GoalBesideState extends State<GoalBeside> with SingleTickerProviderStateM
       gone();
       return;
     }
-    final out = thrown == null
-        ? _x.animateTo(_width, duration: AtMotion.tExit, curve: AtMotion.easeOut)
-        : _x.animateWith(SpringSimulation(
-            canvasSpring,
-            _x.value,
-            _width,
-            thrown,
-            tolerance: const Tolerance(distance: 0.5, velocity: 5),
-            snapToEnd: true,
-          ));
+    final out = thrown ?? _x.animateTo(_width, duration: AtMotion.tExit, curve: AtMotion.easeOut);
     unawaited(out.then((_) => gone()));
+  }
+
+  void _throw(double velocity) {
+    if (_still) return;
+    _thrown = _x.animateWith(SpringSimulation(
+      canvasSpring,
+      _x.value,
+      _width,
+      velocity,
+      tolerance: const Tolerance(distance: 0.5, velocity: 5),
+      snapToEnd: true,
+    ));
   }
 
   @override
@@ -177,7 +181,8 @@ class _GoalBesideState extends State<GoalBeside> with SingleTickerProviderStateM
               bottom: 0,
               right: 0,
               width: _width,
-              child: AnimatedBuilder(
+              // A frame of a drag moves this layer and leaves the canvas painted.
+              child: RepaintBoundary(child: AnimatedBuilder(
                 animation: _x,
                 builder: (_, pane) => Transform.translate(offset: Offset(_x.value, 0), child: pane),
                 child: MediaQuery(
@@ -188,7 +193,7 @@ class _GoalBesideState extends State<GoalBeside> with SingleTickerProviderStateM
                     child: SurfaceHandle(seat: this, child: _BesideScope(back: _back, child: RepaintBoundary(child: shown))),
                   ),
                 ),
-              ),
+              )),
             ),
         ],
       ),
@@ -214,7 +219,7 @@ class _PaneCarry implements SurfaceGesture {
   @override
   void settle({required bool lands, required double velocity}) {
     if (lands) {
-      pane._thrown = velocity;
+      pane._throw(velocity);
       pane.widget.onClose();
     } else {
       _back(velocity);
@@ -229,6 +234,6 @@ class _PaneCarry implements SurfaceGesture {
       pane._x.value = 0;
       return;
     }
-    unawaited(pane._x.animateWith(SpringSimulation(canvasSpring, pane._x.value, 0, velocity)));
+    unawaited(pane._x.animateWith(SpringSimulation(canvasSpring, pane._x.value, 0, velocity, snapToEnd: true)));
   }
 }
