@@ -3480,6 +3480,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         addr: options.addr.clone(),
         pair_url: options.pair_url.clone(),
         gateway_port: options.gateway_port,
+        pair_port: options.pair_port,
         server_key,
         key_path,
         osewa_bin,

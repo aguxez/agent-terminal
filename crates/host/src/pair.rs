@@ -1,7 +1,7 @@
 //! `pair`: mint a one-time token from the running `serve` and print the pairing
 //! QR code and link.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 use at_proto::{PairCode, PairTransport, PAIR_SCHEME};
@@ -10,7 +10,8 @@ use base64::Engine;
 use qrcode::render::unicode;
 use qrcode::QrCode;
 
-use crate::pairing::{self, MintReply, MintRequest};
+use crate::discover;
+use crate::pairing::{self, MintReply, MintRequest, Who};
 
 #[derive(Debug, Clone)]
 pub struct PairOptions {
@@ -40,8 +41,9 @@ pub fn qr_text(link: &str) -> Result<String> {
 pub async fn run(options: PairOptions) -> Result<()> {
     let socket = match options.mint_socket {
         Some(path) => path,
-        None => pairing::mint_socket_path()?,
+        None => running_host().await?,
     };
+    let ssh_port = options.ssh_port.unwrap_or(22);
     let reply: MintReply = if options.ssh {
         pairing::mint_request_from(
             &socket,
@@ -58,6 +60,7 @@ pub async fn run(options: PairOptions) -> Result<()> {
         pairing::mint_from(&socket).await?
     };
     let key_missing = !options.ssh && reply.server_key.trim().is_empty();
+    let pair_port = reply.pair_port;
     let mut code = reply.into_pair_code(at_proto::PROTO_VERSION);
     if let Some(addr) = options.addr {
         code.addr = addr;
@@ -69,10 +72,18 @@ pub async fn run(options: PairOptions) -> Result<()> {
         code.host = host;
     }
     if code.addr.trim().is_empty() {
-        bail!("no server address configured: pass --addr <HOST:PORT> (or set REDIL_ADDR) to `redil serve` or `redil pair`");
+        let Some(ip) = discover::this_tailnet_ip() else {
+            bail!("could not find this computer's Tailscale address: is Tailscale running and signed in (`tailscale ip -4`)? Or pass --addr <HOST:PORT>");
+        };
+        code.addr = format!("{ip}:{}", if options.ssh { ssh_port } else { discover::OSEWA_PORT });
     }
     if code.pair_url.trim().is_empty() {
-        bail!("no pairing URL configured: pass --pair-url <URL> (or set REDIL_PAIR_URL) to `redil serve` or `redil pair`");
+        let published = pair_port.and_then(discover::this_pair_url);
+        let Some(url) = published else {
+            let port = pair_port.map_or_else(|| "<pair port>".to_owned(), |port| port.to_string());
+            bail!("pairing is not published on Tailscale: run `tailscale serve --bg --https=8455 http://127.0.0.1:{port}`, or pass --pair-url <URL>");
+        };
+        code.pair_url = url;
     }
     let link = link_for(&code)?;
     println!("{}", qr_text(&link)?);
@@ -106,6 +117,25 @@ pub async fn run(options: PairOptions) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The one host running on this computer, found by asking each mint socket
+/// who it is; a stale socket file with nobody behind it is skipped.
+async fn running_host() -> Result<PathBuf> {
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
+        return pairing::mint_socket_path();
+    };
+    let mut live: Vec<(PathBuf, Who)> = Vec::new();
+    for socket in pairing::mint_socket_candidates(&runtime) {
+        if let Ok(who) = ask(&socket).await {
+            live.push((socket, who));
+        }
+    }
+    pairing::choose_host(&live)
+}
+
+async fn ask(socket: &Path) -> Result<Who> {
+    tokio::time::timeout(std::time::Duration::from_secs(2), pairing::who_from(socket)).await?
 }
 
 fn now_secs() -> i64 {

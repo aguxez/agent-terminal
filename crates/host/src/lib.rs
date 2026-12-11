@@ -19,6 +19,7 @@ pub(crate) mod channel_settings;
 pub(crate) mod checkout;
 pub(crate) mod commands;
 pub mod config;
+pub mod discover;
 pub(crate) mod enroll_name;
 pub(crate) mod failures;
 pub(crate) mod fleet;

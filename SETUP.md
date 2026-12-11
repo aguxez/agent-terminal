@@ -173,32 +173,27 @@ The status must show `https://TS_NAME:8455` proxying to
 `pair_url` in step 6 uses the same one. If `serve` says HTTPS is not enabled,
 the person has not turned on HTTPS Certificates (step 1).
 
-## 6. Write the config
+## 6. Settings: usually none
 
-Why: the config tells `redil serve` which herdr session to read and what to put
-in the pairing code.
+Why: there is normally nothing to configure. Redil reads the herdr-core session
+`default`, names itself after the computer, and works out the two addresses the
+pairing code needs when `redil pair` runs: the Tailscale IP from `tailscale ip
+-4` with osewa's port, and the HTTPS address step 5 published for its pairing
+port. `redil pair` also finds the running host by itself.
 
-```bash
-redil init          # writes ~/.config/redil/config.toml
-```
+Write a config only to change something. `redil init` writes
+`~/.config/redil/config.toml` with every setting commented out; uncomment the
+ones needed:
 
-Edit `~/.config/redil/config.toml` and set:
-
-```toml
-session   = "default"                          # the herdr session from step 2
-host_name = "Home desktop"                     # any name; the app shows it
-addr      = "TS_IP:7322"                       # step 1 and step 3
-pair_url  = "https://TS_NAME:8455/pair"        # step 1 and step 5, ending in /pair
-```
-
-On macOS also set `mint_socket = "~/.local/state/redil/pair.sock"`, and
-`socket` to herdr-core's socket for the session (`HC_SESSION=default hc server
-status` shows it): macOS has no `XDG_RUNTIME_DIR`, which is where Redil looks
-for both otherwise.
+- `session`, if the herdr-core session from step 2 is not called `default`.
+- `host_name`, to show a nicer name than the computer's in the app.
+- On macOS, `mint_socket = "~/.local/state/redil/pair.sock"` and `socket` set
+  to herdr-core's socket for the session (`HC_SESSION=default hc server status`
+  shows it): macOS has no `XDG_RUNTIME_DIR`, which is where Redil looks for
+  both otherwise.
 
 Every setting, what it is for and its flag are in
-[Settings reference](#settings-reference) below. The four above are all a first
-setup needs.
+[Settings reference](#settings-reference) below.
 
 ## 7. Run redil as a service
 
@@ -358,13 +353,13 @@ start.
 | --- | --- | --- | --- |
 | `session` | `default` | The herdr-core session (or herdr session, with `runtime = "tui"`) to show on the phone. | `--session` / `REDIL_SESSION` |
 | `host_name` | the computer's hostname | The name the app shows for this host. | `--host-name` / `REDIL_HOST_NAME` |
-| `addr` | none | The address the phone connects to, as `TS_IP:7322` (osewa) or `TS_IP:22` (SSH). Goes into the pairing code. Without it, `redil pair` cannot make a usable code. | `--addr` / `REDIL_ADDR` |
-| `pair_url` | none | The HTTPS address the phone sends its key to when it pairs (step 5), ending in `/pair`. Goes into the pairing code. | `--pair-url` / `REDIL_PAIR_URL` |
+| `addr` | detected: Tailscale IP and `7322` (the SSH port with `--ssh`) | The address the phone connects to. Goes into the pairing code. Set it only if osewa listens on another port. | `--addr` / `REDIL_ADDR` |
+| `pair_url` | detected: the `tailscale serve` address of `pair_port` | The HTTPS address the phone sends its key to when it pairs (step 5), ending in `/pair`. Goes into the pairing code. Set it only if pairing is published some other way. | `--pair-url` / `REDIL_PAIR_URL` |
 | `runtime` | `core` | `core` reads herdr-core; `tui` reads the herdr app instead. | `--runtime` |
 | `gateway_port` | `7461` | Local port the app's connection arrives on, through osewa. Change only if 7461 is taken. | `--gateway-port` |
 | `pair_port` | `7462` | Local port pairing is served on; step 5 publishes it. | `--pair-port` |
 | `socket` | from the session name | herdr-core's (or herdr's) socket. Set it on macOS, or if it lives somewhere unusual. | `--socket` / `HC_SOCKET` |
-| `mint_socket` | `$XDG_RUNTIME_DIR/redil/pair.sock` | Where `redil pair` asks the running host for a code. Set it on macOS. | `--mint-socket` |
+| `mint_socket` | `$XDG_RUNTIME_DIR/redil/pair.sock` | Where the host listens for `redil pair`. `redil pair` finds a running host without it; with several running, it lists them. Set it on macOS. | `--mint-socket` |
 | `osewa_bin` | `~/.local/bin/osewa`, else `osewa` on `PATH` | The osewa program used to enroll phones. | `--osewa-bin` / `REDIL_OSEWA_BIN` |
 | `board_url` | none | A local Board to bind agents to (advanced). | `--board-url` / `BOARD_URL` |
 | `board_cli` | `vb` | The Board's command-line tool (advanced). | `--board-cli` / `AT_BOARD_CLI` |
@@ -386,7 +381,9 @@ start.
 
 | Symptom | Likely cause | Check |
 | --- | --- | --- |
-| `redil pair` says it cannot reach the host | `redil serve` is not running, or `mint_socket` differs between the two | `systemctl --user status redil.service`; on macOS, the same `mint_socket` in the config both read |
+| `redil pair` says no Redil host is running | `redil serve` is not running | `systemctl --user status redil.service`; on macOS, the same `mint_socket` in the config both read |
+| `redil pair` says pairing is not published | Step 5 not done, or published for another port | `tailscale serve status` shows `http://127.0.0.1:7462` (or your `pair_port`) |
+| `redil pair` cannot find the Tailscale address | Tailscale is off or signed out on the host | `tailscale ip -4` prints an address |
 | Phone says it cannot reach the pairing address | Tailscale off on the phone, or step 5 not published, or `pair_url` wrong | `tailscale serve status`; open `pair_url` in the phone's browser (a "not found" or "method" error there means it is reachable) |
 | Paired, but the phone never connects | osewa not listening on `TS_IP:7322`, or `addr` wrong | `ss -ltn \| grep 7322`; compare with `addr` |
 | `auth: device not enrolled` | The phone's enrollment was removed from `~/.config/osewa/devices` | Pair again with `redil pair` |

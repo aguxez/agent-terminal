@@ -59,6 +59,10 @@ pub struct MintReply {
     pub expires: i64,
     pub pair_url: String,
     pub gateway_port: u16,
+    /// The loopback port pairing is served on, so `pair` can find the
+    /// address `tailscale serve` publishes it at when none is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<PairTransport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +82,7 @@ impl MintReply {
             expires,
             pair_url,
             gateway_port,
+            pair_port: _,
             transport,
             ssh_user,
             ssh_host_key_type,
@@ -108,6 +113,7 @@ pub struct HostIdentity {
     pub addr: String,
     pub pair_url: String,
     pub gateway_port: u16,
+    pub pair_port: u16,
     /// osewa's Ed25519 public key, base64 of the raw 32 bytes. `None` until
     /// osewa has written its key file (the first `osewa enroll` creates it).
     pub server_key: Option<String>,
@@ -819,6 +825,7 @@ async fn handle_mint(stream: UnixStream, pairing: &Pairing) -> Result<()> {
             expires,
             pair_url: identity.pair_url.clone(),
             gateway_port: identity.gateway_port,
+            pair_port: Some(identity.pair_port),
             transport: Some(PairTransport::Ssh),
             ssh_user: Some(ssh_user),
             ssh_host_key_type: Some(key_type),
@@ -834,6 +841,7 @@ async fn handle_mint(stream: UnixStream, pairing: &Pairing) -> Result<()> {
             expires,
             pair_url: identity.pair_url.clone(),
             gateway_port: identity.gateway_port,
+            pair_port: Some(identity.pair_port),
             transport: None,
             ssh_user: None,
             ssh_host_key_type: None,
@@ -867,6 +875,48 @@ pub async fn mint_request_from(socket: &Path, request: &MintRequest) -> Result<M
         bail!("the host closed the mint socket without answering");
     }
     serde_json::from_str(line.trim_end()).context("decoding the mint answer")
+}
+
+/// What a running host says it is, asked with `{"op":"who"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Who {
+    pub host: String,
+    pub session: String,
+}
+
+/// Ask the host behind `socket` who it is; mints nothing.
+pub async fn who_from(socket: &Path) -> Result<Who> {
+    let stream = UnixStream::connect(socket).await.with_context(|| format!("no running redil serve at {}", socket.display()))?;
+    let (read, mut write) = stream.into_split();
+    write.write_all(b"{\"op\":\"who\"}\n").await?;
+    write.flush().await?;
+    let mut line = String::new();
+    BufReader::new(read).read_line(&mut line).await?;
+    serde_json::from_str(line.trim_end()).context("decoding the host's answer")
+}
+
+/// Where a host on this machine may keep its mint socket: the default, and
+/// `pair.sock` one folder down in the runtime dir, as a unit's own
+/// `RuntimeDirectory` puts it (`redil-core/pair.sock`).
+pub fn mint_socket_candidates(runtime: &Path) -> Vec<PathBuf> {
+    let default = runtime.join("redil").join("pair.sock");
+    let mut more: Vec<PathBuf> = std::fs::read_dir(runtime)
+        .map(|entries| entries.flatten().map(|entry| entry.path().join("pair.sock")).filter(|path| path.exists() && *path != default).collect())
+        .unwrap_or_default();
+    more.sort();
+    std::iter::once(default).chain(more).collect()
+}
+
+/// The one live host to mint from, or why there is none to pick.
+pub fn choose_host(live: &[(PathBuf, Who)]) -> Result<PathBuf> {
+    match live {
+        [] => bail!("no running Redil host found on this computer: start `redil serve` (or pass --mint-socket)"),
+        [(socket, _)] => Ok(socket.clone()),
+        many => {
+            let list: Vec<String> = many.iter().map(|(socket, who)| format!("  {} · session {} · --mint-socket {}", who.host, who.session, socket.display())).collect();
+            bail!("{} Redil hosts are running here; pick one with --mint-socket:\n{}", many.len(), list.join("\n"))
+        }
+    }
 }
 
 struct HttpRequest {
@@ -1224,6 +1274,7 @@ mod tests {
             addr: "100.64.0.1:7322".into(),
             pair_url: "https://host.example:8455/pair".into(),
             gateway_port: 7461,
+            pair_port: 7462,
             server_key: Some("k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into()),
             key_path: dir.join("server.key"),
             osewa_bin: "/nonexistent/osewa".into(),
@@ -1681,6 +1732,56 @@ printf '{"name":"%s","key":"%s"}\n' "$name" "$key" >> @devices@
         release_mint_socket(&path).expect("release");
         assert!(!path.exists(), "shutdown removes it");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A private folder short enough for a unix socket path on macOS too.
+    fn short_private_dir(name: &str) -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = PathBuf::from("/tmp").join(format!("rp-{}-{name}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).expect("dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_running_host_says_who_it_is_and_its_pair_port() {
+        let dir = short_private_dir("who");
+        let path = dir.join("pair.sock");
+        let listener = bind_mint(&path).await.expect("bind");
+        spawn_mint_loop(listener, Arc::new(pairing_in(&dir)));
+        let who = who_from(&path).await.expect("who");
+        assert_eq!(who, Who { host: "devbox".into(), session: "at-test".into() });
+        let reply = mint_from(&path).await.expect("mint");
+        assert_eq!(reply.pair_port, Some(7462), "pair finds the published URL from it");
+        release_mint_socket(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn mint_sockets_are_looked_for_one_folder_down_the_runtime_dir() {
+        let dir = short_private_dir("cands");
+        std::fs::create_dir_all(dir.join("redil-core")).expect("unit dir");
+        std::fs::write(dir.join("redil-core/pair.sock"), "").expect("socket stand-in");
+        std::fs::create_dir_all(dir.join("herdr-core")).expect("other dir");
+        std::fs::create_dir_all(dir.join("redil")).expect("default dir");
+        std::fs::write(dir.join("redil/pair.sock"), "").expect("the default, listed once");
+        assert_eq!(
+            mint_socket_candidates(&dir),
+            vec![dir.join("redil/pair.sock"), dir.join("redil-core/pair.sock")],
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn one_live_host_is_picked_and_none_or_several_say_what_to_do() {
+        let who = |host: &str| Who { host: host.into(), session: "s".into() };
+        let none = choose_host(&[]).expect_err("nothing running");
+        assert!(none.to_string().contains("redil serve"), "{none}");
+        let one = [(PathBuf::from("/run/a/pair.sock"), who("devbox"))];
+        assert_eq!(choose_host(&one).expect("one"), PathBuf::from("/run/a/pair.sock"));
+        let two = [(PathBuf::from("/run/a/pair.sock"), who("devbox")), (PathBuf::from("/run/b/pair.sock"), who("test"))];
+        let many = choose_host(&two).expect_err("ambiguous").to_string();
+        assert!(many.contains("--mint-socket /run/a/pair.sock") && many.contains("--mint-socket /run/b/pair.sock"), "{many}");
     }
 
     #[tokio::test]
