@@ -86,21 +86,35 @@ if [[ $rebuild == 1 || ! -d $out/GhosttyVt.xcframework ]]; then
 	git -C "$ghostty" cat-file -e "$GHOSTTY_PIN^{commit}" 2>/dev/null || git -C "$ghostty" fetch --filter=blob:none origin "$GHOSTTY_PIN"
 	git -C "$ghostty" checkout -q "$GHOSTTY_PIN"
 	. "$root/scripts/zig015-macos.sh"
-	# ghostty_slice <slice> <platform> <zig target> [zig arguments]
+	# zig 0.15.2 cannot link libghostty-vt.dylib for iOS: the device SDKs'
+	# libSystem.tbd lists only arm64e-ios, and the iOS 27 SDK's math.h no
+	# longer gives its bundled libc++ INFINITY. The static libghostty-vt.a
+	# needs neither, so Xcode's clang links it into the framework instead.
+	# ghostty_slice <slice> <platform> <sdk> <clang target> <zig target> [zig arguments]
 	ghostty_slice() {
-		local slice=$1 platform=$2 target=$3
+		local slice=$1 platform=$2 sdk=$3 clang_target=$4 target=$5
 		local prefix="$root/target/ghostty/install/ios-$slice" fw="$work/$slice/GhosttyVt.framework"
+		rm -rf "$prefix"
+		mkdir -p "$(dirname "$prefix")"
+		# The install step fails on the dylib after the static library is in place.
 		(cd "$ghostty" && PATH=$zig015_path "$zig015" build -Demit-lib-vt=true -Doptimize=ReleaseFast \
-			-Dapp-runtime=none -Dtarget="$target" "${@:4}" --prefix "$prefix")
+			-Dapp-runtime=none -Dtarget="$target" "${@:6}" --prefix "$prefix") >"$prefix.log" 2>&1 || true
+		[[ -f $prefix/lib/libghostty-vt.a ]] || {
+			cat "$prefix.log" >&2
+			echo "zig did not build libghostty-vt.a for $target" >&2
+			exit 1
+		}
 		rm -rf "$fw"
 		mkdir -p "$fw"
-		cp -fL "$prefix/lib/libghostty-vt.dylib" "$fw/GhosttyVt"
-		xcrun install_name_tool -id @rpath/GhosttyVt.framework/GhosttyVt "$fw/GhosttyVt"
+		xcrun --sdk "$sdk" clang -dynamiclib -target "$clang_target" \
+			-Wl,-force_load,"$prefix/lib/libghostty-vt.a" \
+			-install_name @rpath/GhosttyVt.framework/GhosttyVt -o "$fw/GhosttyVt"
 		framework_plist "$fw" GhosttyVt "$platform"
 	}
-	ghostty_slice device iPhoneOS "aarch64-ios.$MIN_IOS"
+	ghostty_slice device iPhoneOS iphoneos "arm64-apple-ios$MIN_IOS" "aarch64-ios.$MIN_IOS"
 	# The CPU ghostty's own xcframework build gives the simulator.
-	ghostty_slice simulator iPhoneSimulator "aarch64-ios.$MIN_IOS-simulator" -Dcpu=apple_a17
+	ghostty_slice simulator iPhoneSimulator iphonesimulator "arm64-apple-ios$MIN_IOS-simulator" \
+		"aarch64-ios.$MIN_IOS-simulator" -Dcpu=apple_a17
 	xcframework GhosttyVt
 fi
 

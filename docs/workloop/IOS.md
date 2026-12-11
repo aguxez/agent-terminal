@@ -20,9 +20,12 @@ or `flutter` build fails until the script has run once. Set
 A build for a phone needs a signing team: open `app/ios/Runner.xcworkspace` and
 pick one under Runner > Signing & Capabilities.
 
-If zig 0.15.2 fails on a recent Xcode with every libc symbol undefined while
-building for the device or the simulator, its iOS SDK no longer lists the plain
-arm64 target. The script works around that for the macOS SDK only.
+zig 0.15.2 cannot link libghostty-vt as an iOS dylib with a recent Xcode: the
+device SDKs' libSystem lists only arm64e, and the iOS 27 SDK's `math.h` no
+longer gives zig's bundled libc++ `INFINITY`. The script lets zig build only
+the static `libghostty-vt.a` (its dylib step still fails, and the log is in
+`target/ghostty/install/ios-<slice>.log`) and links that into the framework
+with Xcode's clang.
 
 A library that does not load leaves a blank screen; the device log says which
 (`app: the native layer did not load`).
