@@ -7,6 +7,7 @@ import 'package:redil/screens/agent_peek_of.dart';
 import 'package:redil/screens/connection_line.dart';
 import 'package:redil/screens/pending_post.dart';
 import 'package:redil/screens/canvas/canvas_desk.dart';
+import 'package:redil/screens/canvas/canvas_end_bar.dart';
 import 'package:redil/screens/canvas/canvas_foot.dart';
 import 'package:redil/screens/canvas/canvas_surface.dart';
 import 'package:redil/screens/canvas/goal_region.dart';
@@ -21,6 +22,7 @@ import 'package:redil/state/canvas_model.dart';
 import 'package:redil/state/goal_terms.dart';
 import 'package:redil/state/media.dart';
 import 'package:redil/state/workspace_goals.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -104,6 +106,8 @@ final class _Calls {
   final corrections = <({String channel, String goal, String text})>[];
   int settings = 0;
   final agents = <String>[];
+  final canvasAgents = <String>[];
+  final terminated = <({String pane, String name})>[];
   final watched = <String>[];
   final unwatched = <String>[];
   final retried = <int>[];
@@ -167,6 +171,8 @@ WorkspaceScreen _view(AppState state, _Calls calls, {VoidCallback? onBack, Canva
       },
       onSettings: () => calls.settings++,
       onOpenAgent: (pane) => calls.agents.add(pane.id),
+      onCanvasAgent: (pane) => calls.canvasAgents.add(pane.id),
+      onTerminate: (pane, name) => calls.terminated.add((pane: pane, name: name)),
       onOpenTerminal: (pane) => calls.terminals.add(pane.id),
       openLink: (url) async => calls.links.add(url),
       onWatch: calls.watched.add,
@@ -208,6 +214,17 @@ const _head24 = 'goal 24, Fix the footer, working';
 
 const _task9 = '{"kind":"task","id":"9","goal":"23","by":$_hermes,"at":1795340060,"title":"Write the template",'
     '"state":"working","holder":{"kind":"agent","pane":"w17:p3","profile":"claude"}}';
+
+Finder _tileFor(String pane) => find.byWidgetPredicate((widget) => widget is StripTile && widget.agent.id == pane);
+
+double _endFill(WidgetTester tester) => (tester
+        .widget<CustomPaint>(
+          find.descendant(of: find.byKey(const ValueKey('end ring')), matching: find.byType(CustomPaint)),
+        )
+        .painter! as EndRingPainter)
+    .share;
+
+double _ringOpacity(WidgetTester tester) => tester.widget<Opacity>(find.byKey(const ValueKey('end ring'))).opacity;
 
 Camera _camera(WidgetTester tester) => tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.camera.value;
 
@@ -336,12 +353,156 @@ void main() {
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('workspace-no-lead.png'));
     });
 
-    testWidgets("a lead's tile asks for its peek", (tester) async {
+    testWidgets("a lead's tile opens its terminal, with no peek", (tester) async {
       final calls = await _mount(tester, _state());
       await _zoomTo(tester, _head23);
 
       await tester.tap(find.bySemanticsLabel('hermes 01, working, leads goal 23'));
-      expect(calls.agents, ['w17:p1']);
+      expect(calls.canvasAgents, ['w17:p1']);
+      expect(calls.agents, isEmpty);
+    });
+
+    group('an agent is terminated from its tile (decision CR)', () {
+      testWidgets('a finger resting on fills the ring around it, then terminates', (tester) async {
+        final calls = await _mount(tester, _state());
+        await _zoomTo(tester, _head23);
+        final at = tester.getCenter(_tileFor('w17:p2'));
+
+        final finger = await tester.startGesture(at);
+        await tester.pump(AtMotion.tHold + const Duration(milliseconds: 20));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('Hold to terminate codex 01'), findsWidgets);
+        expect(tester.getRect(find.byKey(const ValueKey('end bar'))).bottom, lessThan(at.dy - 40));
+        expect(_endFill(tester), inExclusiveRange(0, 1));
+        expect(_ringOpacity(tester), 1);
+        expect((tester.getCenter(find.byKey(const ValueKey('end ring'))) - at).distance, lessThan(1));
+        expect(calls.terminated, isEmpty);
+
+        await tester.pump(tTerminate);
+        expect(calls.terminated, [(pane: 'w17:p2', name: 'codex 01')]);
+        expect(find.text('Terminating codex 01'), findsWidgets);
+        await finger.up();
+        await tester.pumpAndSettle();
+        expect(calls.canvasAgents, isEmpty);
+        await tester.pump(endActingFor);
+        await tester.pumpAndSettle();
+        expect(_ringOpacity(tester), 0);
+      });
+
+      testWidgets('moving past the slop carries the goal and draws the fill back', (tester) async {
+        final calls = await _mount(tester, _state());
+        await _zoomTo(tester, _head23);
+        final before = tester.getTopLeft(_region('23'));
+
+        final finger = await tester.startGesture(tester.getCenter(_tileFor('w17:p2')));
+        await tester.pump(AtMotion.tHold + const Duration(milliseconds: 20));
+        await tester.pump(const Duration(milliseconds: 400));
+        await finger.moveBy(const Offset(40, 30));
+        await tester.pump();
+        expect(tester.getTopLeft(_region('23')), isNot(before));
+        await tester.pump(tTerminate);
+        expect(_endFill(tester), 0);
+        expect(calls.terminated, isEmpty);
+        await finger.up();
+        await tester.pumpAndSettle();
+      });
+
+      testWidgets('lifting early terminates nothing and opens nothing', (tester) async {
+        final calls = await _mount(tester, _state());
+        await _zoomTo(tester, _head23);
+
+        final finger = await tester.startGesture(tester.getCenter(_tileFor('w17:p2')));
+        await tester.pump(AtMotion.tHold + const Duration(milliseconds: 500));
+        await finger.up();
+        await tester.pumpAndSettle();
+        await tester.pump(tTerminate);
+
+        expect(_endFill(tester), 0);
+        expect(calls.terminated, isEmpty);
+        expect(calls.canvasAgents, isEmpty);
+      });
+
+      testWidgets('a lead only lifts', (tester) async {
+        final calls = await _mount(tester, _state());
+        await _zoomTo(tester, _head23);
+
+        final finger = await tester.startGesture(tester.getCenter(_tileFor('w17:p1').first));
+        await tester.pump(AtMotion.tHold + const Duration(milliseconds: 20));
+        await tester.pump(tTerminate);
+        await finger.up();
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('end bar')), findsNothing);
+        expect(calls.terminated, isEmpty);
+      });
+
+      testWidgets('an agent of no goal is terminated from its tile too', (tester) async {
+        final calls = await _mount(tester, _state());
+        await tester.pumpAndSettle();
+
+        final finger = await tester.startGesture(tester.getCenter(_tileFor('w17:p3')));
+        await tester.pump(AtMotion.tHold + const Duration(milliseconds: 20));
+        await tester.pump(tTerminate);
+        await finger.up();
+
+        expect(calls.terminated, [(pane: 'w17:p3', name: 'claude 01')]);
+        await tester.pump(endActingFor);
+        await tester.pumpAndSettle();
+      });
+
+      testWidgets('the tile is dimmed red while asked, and a refusal says why at it for 4 s', (tester) async {
+        final calls = await _mount(tester, _state());
+        await _zoomTo(tester, _head23);
+        final finger = await tester.startGesture(tester.getCenter(_tileFor('w17:p2')));
+        await tester.pump(AtMotion.tHold + const Duration(milliseconds: 20));
+        await tester.pump(tTerminate);
+        await finger.up();
+
+        final sent = _state().copyWith(
+          termination: const TerminateSent(request: 1, pane: 'w17:p2', name: 'codex 01'),
+        );
+        await tester.pumpWidget(_app(_view(sent, calls)));
+        expect(find.descendant(of: _tileFor('w17:p2'), matching: find.byKey(const ValueKey('terminate sent'))),
+            findsOneWidget);
+
+        final refused = _state().copyWith(
+          termination: const TerminateRefused(pane: 'w17:p2', name: 'codex 01', reason: 'the pane is gone'),
+        );
+        await tester.pumpWidget(_app(_view(refused, calls)));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Not terminated · the pane is gone'), findsWidgets);
+        expect(find.byKey(const ValueKey('terminate sent')), findsNothing);
+        await tester.pump(endRefusedFor);
+        await tester.pumpAndSettle();
+        expect(find.text('Not terminated · the pane is gone').hitTestable(), findsNothing);
+      });
+
+      testWidgets('a screen reader asks twice, and so does Delete', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final calls = await _mount(tester, _state());
+        await _zoomTo(tester, _head23);
+        final tile = find.semantics.byLabel('codex 01, needs you');
+
+        tester.semantics.customAction(tile, const CustomSemanticsAction(label: 'Terminate'));
+        await tester.pump();
+        expect(calls.terminated, isEmpty);
+        tester.semantics.customAction(tile, const CustomSemanticsAction(label: 'Press again to terminate'));
+        await tester.pump();
+        expect(calls.terminated, [(pane: 'w17:p2', name: 'codex 01')]);
+
+        Focus.of(tester.element(find.descendant(of: _tileFor('w17:p2'), matching: find.byType(AgentSquare))))
+            .requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pump();
+        expect(calls.terminated, hasLength(1));
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pump();
+        expect(calls.terminated, hasLength(2));
+        await tester.pump(endActingFor);
+        await tester.pumpAndSettle();
+        semantics.dispose();
+      });
     });
 
     testWidgets("from far a goal's head flies to it, and up close it opens the goal", (tester) async {

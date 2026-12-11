@@ -33,6 +33,20 @@ bool lensShows(CanvasLens lens, CanvasGoalState state) => switch (lens) {
       CanvasLens.loose => false,
     };
 
+/// Where a goal's agents stand inside its region: its lead, then whoever
+/// holds each task row shown.
+List<({Pane pane, Rect rect})> regionTiles(CanvasGoal goal, CanvasMetrics metrics) {
+  final displayed = canvasRegionRows(goal.tasks);
+  final isFold = [for (final item in displayed) item is CanvasFoldRow];
+  Rect at(double top) => Rect.fromLTWH(metrics.tileX, top, AtSizes.hit, AtSizes.hit);
+  return [
+    if (goal.lead case final lead?) (pane: lead, rect: at(metrics.headHeight)),
+    for (final (i, item) in displayed.indexed)
+      if (item case CanvasTaskRow(:final task))
+        if (task.agent case final agent?) (pane: agent, rect: at(metrics.rowAt(isFold, i).center.dy - AtSizes.hit / 2)),
+  ];
+}
+
 /// Dims [child] while the lens is on and not looking for it.
 class LensDim extends StatelessWidget {
   const LensDim({required this.handover, required this.lens, required this.shows, required this.child, super.key});
@@ -62,6 +76,7 @@ class GoalRegion extends StatelessWidget {
     required this.onHead,
     required this.onTask,
     required this.onAgent,
+    required this.end,
     this.onFold,
     super.key,
   });
@@ -81,6 +96,9 @@ class GoalRegion extends StatelessWidget {
   final VoidCallback onHead;
   final ValueChanged<CanvasTask> onTask;
   final ValueChanged<Pane> onAgent;
+
+  /// What a tile shows of its terminate, and how it is asked for.
+  final ({TileEnd end, VoidCallback? terminate}) Function(Pane pane) end;
 
   /// Opens the sheet for a folded `done` or `waiting` group.
   final ValueChanged<CanvasFoldRow>? onFold;
@@ -121,15 +139,26 @@ class GoalRegion extends StatelessWidget {
     );
   }
 
+  Widget _tileOf(Pane pane, {String? leads}) {
+    final ending = end(pane);
+    return StripTile(
+      agent: tile(pane, leads: leads),
+      onTap: () => onAgent(pane),
+      end: ending.end,
+      onTerminate: ending.terminate,
+    );
+  }
+
   Widget _inside(List<CanvasRegionRow> displayed) {
     final isFold = [for (final item in displayed) item is CanvasFoldRow];
+
     return Stack(
       children: [
         if (goal.lead case final lead?)
           Positioned(
             left: metrics.tileX,
             top: metrics.headHeight,
-            child: StripTile(agent: tile(lead, leads: goal.id), onTap: () => onAgent(lead)),
+            child: _tileOf(lead, leads: goal.id),
           ),
         Positioned(
           left: metrics.inset,
@@ -154,7 +183,7 @@ class GoalRegion extends StatelessWidget {
                   key: ValueKey('holder ${agent.id}'),
                   left: metrics.tileX,
                   top: metrics.rowAt(isFold, i).center.dy - AtSizes.hit / 2,
-                  child: StripTile(agent: tile(agent), onTap: () => onAgent(agent)),
+                  child: _tileOf(agent),
                 ),
             ],
           final CanvasFoldRow fold => [

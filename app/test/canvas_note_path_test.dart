@@ -415,6 +415,8 @@ void main() {
             onOpenGoal: (_) {},
             onCorrect: (_, _, _) => true,
             onOpenAgent: (_) {},
+            onCanvasAgent: (_) {},
+            onTerminate: (_, _) {},
             onWatch: controller.watchChannel,
             onUnwatch: controller.unwatchChannel,
             onPost: (_, _, {mentions = const [], media = const <Attachment>[], terms, notes = const []}) => true,

@@ -190,6 +190,8 @@ Widget _app(AppState state, _Calls calls, CanvasMemory memory) => MaterialApp(
           openLink: (url) async => calls.links.add(url),
           onCorrect: (_, _, _) => true,
           onOpenAgent: (_) {},
+          onCanvasAgent: (_) {},
+          onTerminate: (_, _) {},
           onOpenTerminal: (pane) => calls.terminals.add(pane.id),
           onWatch: (_) {},
           onUnwatch: (_) {},

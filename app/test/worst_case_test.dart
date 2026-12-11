@@ -224,6 +224,8 @@ Widget _workspace(AppState state, {CanvasMemory? memory}) => WorkspaceScreen(
       onCorrect: (_, _, _) => true,
       onSettings: () {},
       onOpenAgent: (_) {},
+      onCanvasAgent: (_) {},
+      onTerminate: (_, _) {},
       onOpenTerminal: (_) {},
       openLink: (_) async {},
       onWatch: (_) {},

@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../design/motion.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../proto/messages.dart';
@@ -28,6 +29,7 @@ import 'canvas_controller.dart';
 import 'canvas_desk.dart';
 import 'draw_pad.dart';
 import 'canvas_gesture.dart';
+import 'canvas_end_bar.dart';
 import 'canvas_hold_ring.dart';
 import 'canvas_note.dart';
 import 'canvas_sheets.dart' show showGoalTasksSheet;
@@ -69,6 +71,7 @@ class CanvasSurface extends StatefulWidget {
     required this.onAsk,
     required this.onSteer,
     required this.onOpenAgent,
+    required this.onTerminate,
     required this.onRetryPost,
     required this.onDeletePost,
     this.onTwoFingerHold,
@@ -103,6 +106,9 @@ class CanvasSurface extends StatefulWidget {
   final void Function(CanvasGoal goal, CanvasTask task) onSteer;
   final ValueChanged<Pane> onOpenAgent;
 
+  /// Asks the host to close the agent in [pane]; [name] is how it is called.
+  final void Function(String pane, String name) onTerminate;
+
   /// A goal that did not go: another try, or off this phone.
   final ValueChanged<PendingPost> onRetryPost;
   final ValueChanged<PendingPost> onDeletePost;
@@ -117,7 +123,11 @@ class CanvasSurface extends StatefulWidget {
 
 /// What a region was last built from, so it is handed back unchanged until
 /// that does.
-typedef _Built = ({CanvasGoal goal, CanvasMetrics metrics, int unread, bool lit, bool stale, Widget widget});
+typedef _Built = ({CanvasGoal goal, CanvasMetrics metrics, int unread, bool lit, bool stale, _Ends ends, Widget widget});
+
+/// What the tiles show of a terminate: the one under a held finger, the one
+/// asked of the host, and whether another can be asked.
+typedef _Ends = ({String? held, String? sent, bool can});
 
 /// The same for a note.
 typedef _Noted = ({
@@ -222,6 +232,17 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   /// Where a finger rests on open canvas and has not yet said what it means.
   final _resting = ValueNotifier<Offset?>(null);
 
+  final _ending = ValueNotifier<EndNotice?>(null);
+
+  /// The agent whose terminate timer a resting finger is running.
+  String? _held;
+
+  /// Runs the hold, then how long the bar stays.
+  Timer? _endTimer;
+
+  /// The agent this canvas asked to terminate, whose refusal it shows.
+  String? _asked;
+
   /// The corner of a rectangle a finger resting on bare ground may draw.
   Offset? _corner;
   _Carried? _carried;
@@ -302,6 +323,13 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       _desk.pruneGoals({for (final goal in widget.model.goals) goal.id});
       _syncLinkMotion();
     }
+    if (_held case final held? when !canTerminate(widget.state) || widget.state.paneById(held) == null) {
+      _held = null;
+      _endTimer?.cancel();
+      _ending.value = null;
+    }
+    final now = widget.state.termination;
+    if (now is TerminateRefused && now.pane == _asked && !identical(old.state.termination, now)) _refused(now);
   }
 
   void _syncLinkMotion() {
@@ -328,6 +356,8 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     _carry.dispose();
     _marquee.dispose();
     _resting.dispose();
+    _endTimer?.cancel();
+    _ending.dispose();
     super.dispose();
   }
 
@@ -885,6 +915,118 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     if (carried == null) return;
     _carry.value = Offset.zero;
     setState(() => _carried = carried);
+    if (carried is _CarriedAgent || carried is _CarriedGoal) _arm(from);
+  }
+
+  /// The agent tile at [world], where a region's inside is in sight.
+  ({Pane pane, Rect rect})? _tileAt(Offset world) {
+    if (_agentAt(world) case final id?) {
+      final pane = widget.model.loose.where((pane) => pane.id == id).firstOrNull;
+      return pane == null ? null : (pane: pane, rect: _layout.agents[id]!);
+    }
+    if (_controller.handover.value.isFar) return null;
+    final id = _regionAt(world);
+    final goal = id == null ? null : widget.model.goal(id);
+    final region = _layout.regions[id];
+    if (goal == null || region == null) return null;
+    for (final (:pane, :rect) in regionTiles(goal, _layout.metrics)) {
+      final tile = rect.shift(region.topLeft);
+      if (tile.contains(world)) return (pane: pane, rect: tile);
+    }
+    return null;
+  }
+
+  Rect? _tileOf(String pane) {
+    if (_layout.agents[pane] case final rect?) return rect;
+    for (final goal in widget.model.goals) {
+      final region = _layout.regions[goal.id];
+      if (region == null) continue;
+      for (final tile in regionTiles(goal, _layout.metrics)) {
+        if (tile.pane.id == pane) return tile.rect.shift(region.topLeft);
+      }
+    }
+    return null;
+  }
+
+  /// A lead has no terminate: it ends when its goal closes.
+  bool _terminable(Pane pane) =>
+      canTerminate(widget.state) && !widget.model.goals.any((goal) => goal.lead?.id == pane.id);
+
+  /// A finger rested on, past the lift, runs the terminate timer.
+  void _arm(Offset at) {
+    final pane = _tileAt(_world(at))?.pane;
+    if (pane == null || !_terminable(pane)) return;
+    final name = _tile(pane).name;
+    _endTimer?.cancel();
+    setState(() => _held = pane.id);
+    _ending.value = EndHolding(name, at);
+    _endTimer = Timer(_still ? tTerminateStill : tTerminate, () {
+      setState(() {
+        _held = null;
+        // What was lifted goes back where it was: letting go now moves nothing.
+        _carried = null;
+        _stale = true;
+      });
+      _carry.value = Offset.zero;
+      _terminate(pane.id, name, at);
+    });
+  }
+
+  void _disarm() {
+    if (_held == null) return;
+    _endTimer?.cancel();
+    setState(() => _held = null);
+    _ending.value = null;
+  }
+
+  void _terminate(String pane, String name, Offset at) {
+    _endTimer?.cancel();
+    if (!canTerminate(widget.state)) {
+      _ending.value = null;
+      return;
+    }
+    unawaited(HapticFeedback.mediumImpact());
+    _asked = pane;
+    _ending.value = EndActing(name, at);
+    _endTimer = Timer(endActingFor, () => _ending.value = null);
+    widget.onTerminate(pane, name);
+  }
+
+  void _refused(TerminateRefused refusal) {
+    _asked = null;
+    final tile = _tileOf(refusal.pane);
+    final at = tile == null ? _ending.value?.at : _controller.camera.value.toScreen(tile.center);
+    if (at == null) return;
+    _endTimer?.cancel();
+    _ending.value = EndRefusal(refusal.reason, at);
+    _endTimer = Timer(endRefusedFor, () => _ending.value = null);
+  }
+
+  _Ends get _ends => (
+        held: _held,
+        sent: switch (widget.state.termination) {
+          TerminateSent(:final pane) || TerminateDone(:final pane) => pane,
+          TerminateRefused() || null => null,
+        },
+        can: canTerminate(widget.state),
+      );
+
+  ({TileEnd end, VoidCallback? terminate}) _end(Pane pane) {
+    final ends = _ends;
+    return (
+      end: ends.sent == pane.id
+          ? TileEnd.sent
+          : ends.held == pane.id
+              ? TileEnd.held
+              : TileEnd.none,
+      terminate: _terminable(pane)
+          ? () {
+              final tile = _tileOf(pane.id);
+              if (tile == null) return;
+              _terminate(pane.id, _tile(pane).name, _controller.camera.value.toScreen(tile.center));
+            }
+          : null,
+    );
   }
 
   void _gatherHeld(Offset at, bool down) {
@@ -928,6 +1070,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       _marquee.value = Rect.fromPoints(corner, at);
       return;
     }
+    _disarm();
     final carried = _carried;
     if (carried == null) return;
     final world = _world(at);
@@ -944,6 +1087,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   }
 
   void _drop(Offset at, Offset velocity, bool kept) {
+    _disarm();
     _resting.value = null;
     _corner = null;
     if (_marquee.value case final drawn?) {
@@ -1218,13 +1362,15 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     final lit = widget.lit == goal.id;
     final stale = agentsStale(widget.state);
     final metrics = _layout.metrics;
+    final ends = _ends;
     final built = _built[goal.id];
     if (built != null &&
         identical(built.goal, goal) &&
         built.metrics == metrics &&
         built.unread == unread &&
         built.lit == lit &&
-        built.stale == stale) {
+        built.stale == stale &&
+        built.ends == ends) {
       return built.widget;
     }
     final region = RepaintBoundary(
@@ -1248,11 +1394,13 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
               showGoalTasksSheet(context, goal: goal, fold: fold, onTask: (task) => _task(goal.id, task)),
             ),
             onAgent: (pane) => widget.onOpenAgent(pane),
+            end: _end,
           ),
         ),
       ),
     );
-    _built[goal.id] = (goal: goal, metrics: metrics, unread: unread, lit: lit, stale: stale, widget: region);
+    _built[goal.id] =
+        (goal: goal, metrics: metrics, unread: unread, lit: lit, stale: stale, ends: ends, widget: region);
     return region;
   }
 
@@ -1467,6 +1615,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       final held = carried is _CarriedAgent && carried.id == pane.id;
       if (rect == null || !_shown.contains(key) && !held) continue;
       final waits = pane.shown == AgentStatus.blocked;
+      final ending = _end(pane);
       (held ? on : children).add(CanvasItem(
         key: ValueKey(key),
         rect: rect,
@@ -1483,7 +1632,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
                 CanvasLens.needsYou => waits,
                 CanvasLens.active => pane.shown == AgentStatus.working,
               },
-              child: StripTile(agent: _tile(pane), onTap: () => widget.onOpenAgent(pane)),
+              child: StripTile(
+                agent: _tile(pane),
+                onTap: () => widget.onOpenAgent(pane),
+                end: ending.end,
+                onTerminate: ending.terminate,
+              ),
             ),
           ),
         ),
@@ -1689,6 +1843,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
                         ),
                         IgnorePointer(child: CustomPaint(painter: _Marquee(_marquee, AtColors.ink))),
                         IgnorePointer(child: ExcludeSemantics(child: HoldRing(at: _resting))),
+                        IgnorePointer(child: EndBar(notice: _ending)),
                         Positioned(
                           top: AtSpace.space3 + widget.over,
                           left: 0,

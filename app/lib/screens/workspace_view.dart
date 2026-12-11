@@ -80,6 +80,8 @@ class WorkspaceScreen extends StatefulWidget {
     required this.onDecide,
     required this.onCorrect,
     required this.onOpenAgent,
+    required this.onCanvasAgent,
+    required this.onTerminate,
     required this.onOpenTerminal,
     required this.onWatch,
     required this.onUnwatch,
@@ -158,8 +160,13 @@ class WorkspaceScreen extends StatefulWidget {
   final bool teach;
   final VoidCallback? onTaught;
 
-  /// An agent's tile or row: its peek (decision CJ).
+  /// A tap on a row of the agents listed where there is no canvas yet: its
+  /// peek (decision CJ).
   final ValueChanged<Pane> onOpenAgent;
+
+  /// A tap on an agent's tile on the canvas, and its terminate (decision CR).
+  final ValueChanged<Pane> onCanvasAgent;
+  final void Function(String pane, String name) onTerminate;
 
   /// A prompt only the terminal answers (decision Y).
   final ValueChanged<Pane> onOpenTerminal;
@@ -948,6 +955,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
             onAsk: _askOn,
             onSteer: _steer,
             onOpenAgent: _openAgent,
+            onTerminate: widget.onTerminate,
             onRetryPost: widget.onRetryPost,
             onDeletePost: widget.onDeletePost,
             onTwoFingerHold: widget.onStartLead == null ? null : _startLead,
@@ -1034,7 +1042,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   void _openAgent(Pane pane) {
     _closeDock();
-    widget.onOpenAgent(pane);
+    widget.onCanvasAgent(pane);
   }
 
   void _startLead() {

@@ -303,6 +303,8 @@ final class _Screen {
           },
           onCorrect: (_, _, _) => true,
           onOpenAgent: (_) => _cover(),
+          onCanvasAgent: (_) {},
+          onTerminate: (_, _) {},
           onWatch: (_) {},
           onUnwatch: (_) {},
           onPost: (_, text, {mentions = const [], terms, notes = const []}) {

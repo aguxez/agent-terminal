@@ -725,6 +725,13 @@ class _RedilAppState extends State<RedilApp> with FrameSafeState<RedilApp> {
       onDecide: _controller.decide,
       onCorrect: (channel, goal, text) => _controller.post(channel, text, thread: goal),
       onOpenAgent: (pane) => unawaited(_openPeek(id, pane)),
+      onCanvasAgent: (pane) {
+        // Read before opening clears it, so it starts at what you missed.
+        final since = isReady(pane);
+        _controller.noteOpened(pane);
+        _openTerminal(pane, since: since);
+      },
+      onTerminate: _controller.terminate,
       onOpenTerminal: (pane) => _openTerminal(pane, since: isReady(pane)),
       onSettings: () => _openChannelSettings(id),
       onStartLead: () => _controller.startLead(id),

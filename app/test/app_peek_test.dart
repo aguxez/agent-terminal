@@ -147,12 +147,11 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
   await _settle(tester);
 }
 
-/// Home › nails › the agent's peek › its terminal.
+/// Home › nails › the agent's tile on the canvas › its terminal (decision CR).
 Future<void> _toTerminal(WidgetTester tester, String pane) async {
   await _tap(tester, find.text('nails').first);
   await _tap(tester, _tile(pane));
-  expect(find.byType(AgentPeek), findsOneWidget);
-  await _tap(tester, find.text('Open terminal'));
+  expect(find.byType(AgentPeek), findsNothing);
   expect(find.byType(TerminalScreen), findsOneWidget);
 }
 

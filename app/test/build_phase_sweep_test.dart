@@ -213,27 +213,18 @@ Future<void> _sweep(WidgetTester tester, Size size) async {
     await sweep.settle();
     sweep.shows<WorkspaceScreen>();
   });
-  await sweep.step('workspace: agent peek', () async {
+  await sweep.step('workspace: agent tile to its terminal', () async {
     await tester.tap(find.bySemanticsLabel('claude 01, needs you'));
     await sweep.settle();
-    sweep.shows<AgentPeek>();
+    sweep.shows<TerminalScreen>();
   });
   await sweep.popOne();
-  await sweep.step('workspace: lead peek to its goal', () async {
+  await sweep.step('workspace: lead tile to its terminal', () async {
     await tester.tap(find.bySemanticsLabel(RegExp('^hermes 01,')));
     await sweep.settle();
-    sweep.shows<AgentPeek>();
-    await tester.tap(find.bySemanticsLabel(RegExp('^#23 ')));
-    await sweep.settle();
-    expect(find.byType(AgentPeek), findsNothing);
-    sweep.shows<GoalScreen>();
+    sweep.shows<TerminalScreen>();
   });
-  await sweep.step('back from the peeked goal', () async {
-    await tester.tap(find.bySemanticsLabel('Back to the workspace'));
-    await sweep.settle();
-    expect(find.byType(GoalScreen), findsNothing);
-    sweep.shows<WorkspaceScreen>();
-  });
+  await sweep.popOne();
   await sweep.step('workspace: goal', () async {
     await tester.tap(find.bySemanticsLabel(RegExp('^goal 23,')));
     await sweep.settle();

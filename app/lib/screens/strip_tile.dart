@@ -4,12 +4,15 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../design/focus_ring.dart';
+import 'hold_to_terminate.dart';
 
 /// What a tile draws.
 final class TileAgent {
@@ -129,15 +132,23 @@ class _NeedCorner extends CustomPainter {
   bool shouldRepaint(_NeedCorner old) => old.color != color;
 }
 
+/// How far a tile's own terminate has come (decision CR).
+enum TileEnd { none, held, sent }
+
 /// One agent in a workspace's strip. Starting to need you, it fills with
 /// yellow from its left edge over `--t-state-in`, its edge and corner landing
 /// after; answered, it drains over `--t-state-out`. A tile first drawn is
 /// still, and reduced motion flips at once.
 class StripTile extends StatefulWidget {
-  const StripTile({required this.agent, required this.onTap, super.key});
+  const StripTile({required this.agent, required this.onTap, this.end = TileEnd.none, this.onTerminate, super.key});
 
   final TileAgent agent;
   final VoidCallback onTap;
+  final TileEnd end;
+
+  /// Asked twice, by a screen reader or by Delete; null where the agent has
+  /// no terminate.
+  final VoidCallback? onTerminate;
 
   @override
   State<StripTile> createState() => _StripTileState();
@@ -145,6 +156,7 @@ class StripTile extends StatefulWidget {
 
 class _StripTileState extends State<StripTile> with SingleTickerProviderStateMixin {
   late final _change = AnimationController(vsync: this, value: 1);
+  bool _armed = false;
 
   /// How far the yellow had come when the change began.
   late double _from = widget.agent.needsYou ? 1 : 0;
@@ -192,6 +204,36 @@ class _StripTileState extends State<StripTile> with SingleTickerProviderStateMix
     return was.needsYou ? _from + (1 - _from) * moved : _from * (1 - moved);
   }
 
+  void _press() {
+    final terminate = widget.onTerminate;
+    if (terminate == null) return;
+    if (!_armed) {
+      setState(() => _armed = true);
+      return;
+    }
+    setState(() => _armed = false);
+    terminate();
+  }
+
+  Widget _marked(Widget square) => switch (widget.end) {
+        TileEnd.none => square,
+        TileEnd.held => DecoratedBox(
+            key: const ValueKey('terminate held'),
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(border: Border.all(color: AtColors.stFailed, width: 1.5)),
+            child: square,
+          ),
+        TileEnd.sent => Opacity(
+            key: const ValueKey('terminate sent'),
+            opacity: 0.6,
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(color: AtColors.stFailed),
+              child: square,
+            ),
+          ),
+      };
+
   @override
   void dispose() {
     _change.dispose();
@@ -199,24 +241,42 @@ class _StripTileState extends State<StripTile> with SingleTickerProviderStateMix
   }
 
   @override
-  Widget build(BuildContext context) => Semantics(
-        container: true,
-        button: true,
-        label: widget.agent.said,
-        onTap: widget.onTap,
-        excludeSemantics: true,
+  Widget build(BuildContext context) {
+    final terminable = widget.onTerminate != null;
+    final armed = _armed && terminable;
+    return Semantics(
+      container: true,
+      button: true,
+      label: widget.agent.said,
+      hint: armed ? HoldToTerminate.armedLabel : null,
+      onTap: widget.onTap,
+      customSemanticsActions: terminable
+          ? {CustomSemanticsAction(label: armed ? HoldToTerminate.armedLabel : 'Terminate'): _press}
+          : null,
+      excludeSemantics: true,
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (focused) {
+          if (!focused && _armed) setState(() => _armed = false);
+        },
         child: FocusRing(
           onActivate: widget.onTap,
+          onKey: terminable ? {LogicalKeyboardKey.delete: _press} : null,
           child: Pressable(
             onTap: widget.onTap,
-            child: AnimatedBuilder(
-              animation: _change,
-              builder: (_, _) {
-                final now = _now;
-                return AgentSquare(widget.agent, size: AtSizes.hit, fill: now.fill, edge: now.edge, mark: now.mark);
-              },
+            child: _marked(
+              AnimatedBuilder(
+                animation: _change,
+                builder: (_, _) {
+                  final now = _now;
+                  return AgentSquare(widget.agent, size: AtSizes.hit, fill: now.fill, edge: now.edge, mark: now.mark);
+                },
+              ),
             ),
           ),
         ),
-      );
+      ),
+    );
+  }
 }
