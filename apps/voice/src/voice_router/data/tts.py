@@ -83,6 +83,41 @@ def synthesize_noise_burst(
     return (rng.standard_normal(n).astype(np.float32) * env * amplitude).astype(np.float32)
 
 
+def trim_silence(
+    audio: np.ndarray,
+    window_samples: int = SAMPLE_RATE_HZ // 100,
+    threshold_ratio: float = 0.05,
+    margin_samples: int = SAMPLE_RATE_HZ * 40 // 1000,
+) -> np.ndarray:
+    """Cut leading and trailing silence, keeping a short margin around the speech.
+
+    Edge TTS pads each clip with up to a second of silence, which would put
+    end-of-intent and handoff labels that long after the user stops talking.
+    A window is speech when its RMS reaches threshold_ratio of the loudest window.
+    """
+    n_windows = audio.size // window_samples
+    if n_windows == 0:
+        return audio
+    windows = audio[: n_windows * window_samples].astype(np.float64).reshape(n_windows, window_samples)
+    rms = np.sqrt((windows**2).mean(axis=1))
+    peak = float(rms.max())
+    if peak <= 0.0:
+        return audio
+    voiced = np.where(rms >= peak * threshold_ratio)[0]
+    start = max(0, int(voiced[0]) * window_samples - margin_samples)
+    end = min(audio.size, (int(voiced[-1]) + 1) * window_samples + margin_samples)
+    return audio[start:end]
+
+
+def _pad_to_min_frames(audio: np.ndarray, min_frames: int) -> np.ndarray:
+    min_samples = min_frames * SAMPLES_PER_FRAME
+    if audio.size >= min_samples:
+        return audio
+    padded = np.zeros(min_samples, dtype=np.float32)
+    padded[: audio.size] = audio
+    return padded
+
+
 def _write_wav_24k(path: Path, samples: np.ndarray) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     clipped = np.clip(samples, -1.0, 1.0)
@@ -206,18 +241,13 @@ class EdgeTtsSynthesizer:
         voice = voices[int(rng.integers(0, len(voices)))]
         cached = self._cache_path(voice, text)
         if cached is not None and cached.exists():
-            return _read_wav_24k(cached)
-
-        raw_bytes = asyncio.run(self._fetch_edge_bytes(text, voice))
-        audio = self._decode_audio_bytes(raw_bytes)
-        min_samples = min_frames * SAMPLES_PER_FRAME
-        if audio.size < min_samples:
-            padded = np.zeros(min_samples, dtype=np.float32)
-            padded[: audio.size] = audio
-            audio = padded
-        if cached is not None:
-            _write_wav_24k(cached, audio)
-        return audio
+            audio = _read_wav_24k(cached)
+        else:
+            audio = self._decode_audio_bytes(asyncio.run(self._fetch_edge_bytes(text, voice)))
+            # The cache keeps Edge's untrimmed clip, so changing the trim never refetches.
+            if cached is not None:
+                _write_wav_24k(cached, audio)
+        return _pad_to_min_frames(trim_silence(audio), min_frames)
 
 
 def create_synthesizer(

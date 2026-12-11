@@ -20,7 +20,11 @@ from voice_router.eval.metrics import (
 from voice_router.eval.mock_orchestrator import MockAsyncOrchestrator
 from voice_router.eval.run_eval import main as run_eval_main
 from voice_router.runtime.demo import main as demo_main
-from voice_router.runtime.session import FrameOutput, VoiceRouterSession
+from voice_router.runtime.session import (
+    FrameOutput,
+    VoiceRouterSession,
+    suppress_unforced_result_markers,
+)
 from voice_router.schema import (
     DEFAULT_TOKENS,
     SAMPLE_RATE_HZ,
@@ -224,6 +228,100 @@ class TestPhase3EvalAndDemo(unittest.TestCase):
         self.assertAlmostEqual(report.handoff_recall, 1.0)
         # First text_halted frame after cancel_frame=62 is 63 -> (63 - 60) * 80 ms = 240 ms.
         self.assertAlmostEqual(report.barge_in_abort_p50_ms, 240.0)
+
+
+class _ScriptedModel:
+    """Emits a fixed token per frame and honors forced tokens, like LMGen with on_text_hook."""
+
+    def __init__(self, script: dict[int, int]) -> None:
+        self.script = script
+
+    def reset(self) -> None:
+        return None
+
+    def step(
+        self,
+        frame_idx: int,
+        user_audio_frame: np.ndarray,
+        forced_text_token: int | None = None,
+    ) -> FrameOutput:
+        del user_audio_frame
+        tok = (
+            forced_text_token
+            if forced_text_token is not None
+            else self.script.get(frame_idx, DEFAULT_TOKENS.pad_id)
+        )
+        return FrameOutput(text_token=tok, audio_codes=np.zeros(8, dtype=np.int32))
+
+
+class TestCancelDebounceAndMarkerSuppression(unittest.TestCase):
+    def test_session_acts_on_one_cancel_per_burst(self) -> None:
+        cancels = {50: DEFAULT_TOKENS.cancel_id, 53: DEFAULT_TOKENS.cancel_id, 58: DEFAULT_TOKENS.cancel_id}
+        calls: list[int] = []
+
+        class CountingOrchestrator(MockAsyncOrchestrator):
+            def on_cancel(self) -> int | None:
+                calls.append(1)
+                return super().on_cancel()
+
+        orch = CountingOrchestrator(
+            injector=create_injector(InjectionMode.INLINE_FORCE_DECODE, DEFAULT_TOKENS)
+        )
+        session = VoiceRouterSession(model=_ScriptedModel(cancels), orchestrator=orch)
+        trace = session.run_stream(np.zeros((8, 80), dtype=np.int32))
+        self.assertEqual(trace.cancel_frames, [50])
+        self.assertEqual(len(calls), 1)
+
+    def test_session_acts_on_a_second_cancel_after_the_refractory_window(self) -> None:
+        cancels = {20: DEFAULT_TOKENS.cancel_id, 40: DEFAULT_TOKENS.cancel_id}
+        session = VoiceRouterSession(model=_ScriptedModel(cancels))
+        trace = session.run_stream(np.zeros((8, 60), dtype=np.int32))
+        self.assertEqual(trace.cancel_frames, [20, 40])
+
+    def test_unforced_result_markers_become_pad(self) -> None:
+        t = DEFAULT_TOKENS
+        for marker in (t.result_start_id, t.result_end_id):
+            self.assertEqual(suppress_unforced_result_markers(marker, None, t.pad_id), t.pad_id)
+            self.assertEqual(suppress_unforced_result_markers(marker, marker, t.pad_id), marker)
+        self.assertEqual(suppress_unforced_result_markers(t.cancel_id, None, t.pad_id), t.cancel_id)
+        self.assertEqual(suppress_unforced_result_markers(42, None, t.pad_id), 42)
+
+    def test_session_drops_a_self_sampled_result_end_after_the_forced_span(self) -> None:
+        t = DEFAULT_TOKENS
+        script = {10: t.handoff_id}
+        session = VoiceRouterSession(model=_ScriptedModel(script))
+        trace = session.run_stream(np.zeros((8, 60), dtype=np.int32), result_delay_frames=2)
+        forced_end = [f for f, tok in trace.injected_frames if tok == t.result_end_id]
+        self.assertEqual(len(forced_end), 1)
+        session.model = _ScriptedModel({**script, forced_end[0] + 1: t.result_end_id})
+        trace = session.run_stream(np.zeros((8, 60), dtype=np.int32), result_delay_frames=2)
+        self.assertEqual(trace.emitted_text_tokens.count(t.result_end_id), 1)
+        self.assertEqual(trace.emitted_text_tokens[forced_end[0] + 1], t.pad_id)
+
+    def test_eval_scores_a_cancel_burst_as_one_cancel(self) -> None:
+        num_frames = 80
+        text = np.full(num_frames, DEFAULT_TOKENS.pad_id, dtype=np.int32)
+        for f in (50, 53, 58):
+            text[f] = DEFAULT_TOKENS.cancel_id
+        meta = EpisodeMetadata(
+            episode_id="cancel_burst",
+            scenario=ScenarioKind.BARGE_IN_ABORT.value,
+            num_frames=num_frames,
+            barge_in_start_frames=[48],
+            expected_cancel_frames=[50],
+        )
+        audio = np.zeros((8, num_frames), dtype=np.int32)
+        sample = TrackSample(
+            user_audio_codes=audio,
+            agent_audio_codes=audio,
+            agent_text_tokens=text,
+            system_event_mask=np.zeros(num_frames, dtype=np.bool_),
+            metadata=meta,
+        )
+        pred = EpisodePrediction("cancel_burst", text.copy(), audio.copy())
+        report = evaluate_predictions([sample], [pred])
+        self.assertAlmostEqual(report.cancel_precision, 1.0)
+        self.assertAlmostEqual(report.cancel_recall, 1.0)
 
 
 if __name__ == "__main__":

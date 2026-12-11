@@ -22,19 +22,20 @@ When changing model architecture, Moshi version, LoRA targets, or loss logic:
 ## 3. Data & Synthesis Rules
 
 1. Always pass `--tts-cache` when running `--tts edge` so cached 24 kHz WAVs survive transient rate-limit retries (close code `1006`).
-2. Keep training and evaluation seeds strictly disjoint:
+2. `EdgeTtsSynthesizer` trims each clip's leading and trailing silence (`trim_silence`, 40 ms margin) before it is placed, so `user_intent_end_frames` and `<HANDOFF>` labels sit where the speech ends, not up to a second later. The TTS cache keeps the untrimmed clip. Shards made before this change carry late labels: regenerate them, and don't compare their scores with shards made after.
+3. Keep training and evaluation seeds strictly disjoint:
    - Training + in-run validation: `--seed 42` (`--split train` / `--split val`).
    - Out-of-sample benchmark: `--seed 99` (never used in training).
-3. Always pass `--tokenizer spm` everywhere on GPU (synthesis, eval, and `runtime.demo` / `MockAsyncOrchestrator`) so injected `<RESULT>` tokens match Moshi's SentencePiece vocabulary.
+4. Always pass `--tokenizer spm` everywhere on GPU (synthesis, eval, and `runtime.demo` / `MockAsyncOrchestrator`) so injected `<RESULT>` tokens match Moshi's SentencePiece vocabulary.
 
 ## 4. Evaluation & Promotion Gates (Before Starting Run N+1)
 
 Every checkpoint is judged on **both** teacher-forced metrics (`run_eval --mode checkpoint --summary`) and autoregressive `LMGen` streaming demos (`runtime.demo --mode checkpoint --codec mimi`):
 
 1. **Per-scenario table:** check `H-FP` and `FalseBarge` specifically on `hard_negative`, `thinking_out_loud`, and `replay_chat` (target: `0.0%` false barge-in, `< 2%` false handoff on non-commands).
-2. **Debounce parity:** runtime (`VoiceRouterSession`) and offline eval (`evaluate_predictions`) share the same `<HANDOFF>` refractory debounce (`12` frames ≈ 960 ms).
+2. **Debounce parity:** runtime (`VoiceRouterSession`) and offline eval (`evaluate_predictions`) share the same `<HANDOFF>` and `<CANCEL>` refractory debounce (`HANDOFF_DEBOUNCE_FRAMES` and `CANCEL_DEBOUNCE_FRAMES`, `12` frames ≈ 960 ms each), so a burst of cancels aborts one worker once.
 3. **Autoregressive narration check:** inspect `*.trace.json` and listen to `*.stereo.wav` (Left = user mic, Right = agent voice) for at least `command`, `mid_clause_result`, `barge_in_abort`, and `hard_negative`. Verify `<RESULT_START>..<RESULT_END>` decodes as clean English and triggers coherent narration.
-4. **Inference packaging & force-decode:** `MoshiCheckpointModel` calls `.merge_and_unload()` so `LMGen` sees native `nn.Linear` layers with zero adapter overhead, and injects `<RESULT>` tokens via `LMGen(..., on_text_hook=...)` so both the Depth Transformer and the ring-buffer cache receive the forced token cleanly.
+4. **Inference packaging & force-decode:** `MoshiCheckpointModel` calls `.merge_and_unload()` so `LMGen` sees native `nn.Linear` layers with zero adapter overhead, and injects `<RESULT>` tokens via `LMGen(..., on_text_hook=...)` so both the Depth Transformer and the ring-buffer cache receive the forced token cleanly. Only the injector opens or closes a result span: the same hook turns a `<RESULT_START>`/`<RESULT_END>` the model samples on its own into Moshi's text pad, and the session and teacher-forced eval drop them too.
 
 ## 5. Cloud VM Hygiene (Colab CLI / RunPod)
 

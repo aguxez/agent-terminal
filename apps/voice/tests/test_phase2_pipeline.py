@@ -12,7 +12,7 @@ import numpy as np
 from voice_router.data.encode_mimi import StubMimiCodec, encode_directory
 from voice_router.data.synthesize import build_episode, generate_dataset
 from voice_router.data.tokenizer import HashWordTokenizer, create_tokenizer
-from voice_router.data.tts import PlaceholderSynthesizer, resample_linear
+from voice_router.data.tts import PlaceholderSynthesizer, resample_linear, trim_silence
 from voice_router.eval.metrics import EpisodePrediction, evaluate_predictions
 from voice_router.eval.run_eval import main as run_eval_main
 from voice_router.runtime.session import (
@@ -203,6 +203,26 @@ class TestPhase2Pipeline(unittest.TestCase):
         report = evaluate_predictions([sample], [pred])
         # Agent audio returns to Mimi silence_code at frame 14 -> (14 - 10) * 80 ms = 320 ms.
         self.assertAlmostEqual(report.barge_in_abort_p50_ms, 320.0)
+
+
+
+class TestTrimSilence(unittest.TestCase):
+    def test_cuts_padding_to_a_short_margin_around_speech(self) -> None:
+        sr = 24_000
+        speech = np.sin(np.linspace(0, 2 * np.pi * 220, sr // 2)).astype(np.float32) * 0.5
+        clip = np.concatenate(
+            [np.zeros(sr // 4, np.float32), speech, np.zeros(sr, np.float32)]
+        )
+        trimmed = trim_silence(clip)
+        margin = sr * 40 // 1000
+        self.assertLessEqual(abs(trimmed.size - (speech.size + 2 * margin)), sr // 100)
+        self.assertGreater(float(np.abs(trimmed).max()), 0.4)
+
+    def test_keeps_all_silent_and_tiny_clips_unchanged(self) -> None:
+        silent = np.zeros(4800, np.float32)
+        self.assertEqual(trim_silence(silent).size, silent.size)
+        tiny = np.ones(10, np.float32)
+        self.assertEqual(trim_silence(tiny).size, tiny.size)
 
 
 if __name__ == "__main__":

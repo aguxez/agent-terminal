@@ -133,6 +133,11 @@ def _prf(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
     return precision, recall, f1
 
 
+# Shared with VoiceRouterSession so offline eval scores what the runtime acts on.
+HANDOFF_DEBOUNCE_FRAMES = 12
+CANCEL_DEBOUNCE_FRAMES = 12
+
+
 def _debounce_frames(frames: list[int], min_gap: int) -> list[int]:
     """Collapse bursty adjacent trigger frames within min_gap into the earliest fire."""
     if min_gap <= 0 or not frames:
@@ -150,7 +155,8 @@ def evaluate_predictions(
     tokens: ControlTokens = DEFAULT_TOKENS,
     match_tolerance_frames: int = 4,
     max_failure_cases: int = 20,
-    handoff_debounce_frames: int = 12,
+    handoff_debounce_frames: int = HANDOFF_DEBOUNCE_FRAMES,
+    cancel_debounce_frames: int = CANCEL_DEBOUNCE_FRAMES,
 ) -> EvalReport:
     """Compute all 5 evaluation metric groups plus per-scenario breakdown and failures."""
     pred_by_id = {p.episode_id: p for p in predictions}
@@ -193,7 +199,10 @@ def evaluate_predictions(
             np.where(pred_text == tokens.handoff_id)[0].tolist(),
             min_gap=handoff_debounce_frames,
         )
-        pred_cancels = np.where(pred_text == tokens.cancel_id)[0].tolist()
+        pred_cancels = _debounce_frames(
+            np.where(pred_text == tokens.cancel_id)[0].tolist(),
+            min_gap=cancel_debounce_frames,
+        )
 
         # 1 & 2. Handoff precision/recall/F1 + latency from user end-of-intent.
         tp, fp, fn, matched = _match_events(

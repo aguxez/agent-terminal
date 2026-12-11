@@ -11,7 +11,11 @@ from typing import Any, Protocol
 import numpy as np
 
 from voice_router.data.tokenizer import HashWordTokenizer, TextTokenizer
-from voice_router.eval.metrics import EpisodePrediction
+from voice_router.eval.metrics import (
+    CANCEL_DEBOUNCE_FRAMES,
+    HANDOFF_DEBOUNCE_FRAMES,
+    EpisodePrediction,
+)
 from voice_router.eval.mock_orchestrator import MockAsyncOrchestrator
 from voice_router.schema import (
     AUDIO_CODEBOOKS,
@@ -79,6 +83,22 @@ class OracleStepModel:
         return FrameOutput(text_token=tok, audio_codes=audio)
 
 
+def suppress_unforced_result_markers(
+    text_token: int,
+    forced_text_token: int | None,
+    pad_id: int,
+    tokens: ControlTokens = DEFAULT_TOKENS,
+) -> int:
+    """Return pad for a <RESULT_START>/<RESULT_END> the model sampled on its own.
+
+    Only the injector may open or close a result span; a self-sampled marker
+    would duplicate the forced <RESULT_END> and confuse narration extraction.
+    """
+    if forced_text_token is None and text_token in (tokens.result_start_id, tokens.result_end_id):
+        return pad_id
+    return text_token
+
+
 class MoshiCheckpointModel:
     """Loads a saved Temporal Transformer LoRA + control-token checkpoint for eval/inference."""
 
@@ -130,9 +150,16 @@ class MoshiCheckpointModel:
             self._streaming_ctx = None
         self._pending_forced_text_token = None
 
+        # Moshi's own text pad, so the cache sees exactly what an unforced silent frame looks like.
+        moshi_pad_id = int(getattr(self.lm, "existing_text_padding_id", self.tokens.epad_id))
+        marker_ids = (self.tokens.result_start_id, self.tokens.result_end_id)
+
         def _on_text_hook(text_token: Any) -> None:
             if self._pending_forced_text_token is not None:
                 text_token.fill_(int(self._pending_forced_text_token))
+                return
+            is_marker = (text_token == marker_ids[0]) | (text_token == marker_ids[1])
+            text_token.masked_fill_(is_marker, moshi_pad_id)
 
         self._lm_gen = LMGen(
             self.lm,
@@ -226,6 +253,10 @@ class MoshiCheckpointModel:
         # Preserve ground-truth injected spans in the predicted text stream so downstream
         # narration extraction locates post-<RESULT_END> segments consistently.
         pred_text = np.where(sample.system_event_mask, sample.agent_text_tokens, pred_text)
+        self_marker = ~sample.system_event_mask & np.isin(
+            pred_text, (self.tokens.result_start_id, self.tokens.result_end_id)
+        )
+        pred_text = np.where(self_marker, self.tokens.pad_id, pred_text)
         narrated = extract_narrated_results(pred_text, sample, tok, self.tokens)
         return EpisodePrediction(
             episode_id=sample.metadata.episode_id,
@@ -282,7 +313,8 @@ class VoiceRouterSession:
         tokenizer: TextTokenizer | None = None,
         tokens: ControlTokens = DEFAULT_TOKENS,
         clause_pause_frames: int = 3,
-        handoff_debounce_frames: int = 12,
+        handoff_debounce_frames: int = HANDOFF_DEBOUNCE_FRAMES,
+        cancel_debounce_frames: int = CANCEL_DEBOUNCE_FRAMES,
     ) -> None:
         self.tokens = tokens
         self.model = model
@@ -294,9 +326,11 @@ class VoiceRouterSession:
         )
         self.clause_pause_frames = clause_pause_frames
         self.handoff_debounce_frames = handoff_debounce_frames
+        self.cancel_debounce_frames = cancel_debounce_frames
         self._frames_since_spoken_word = clause_pause_frames
         self._in_injected_span = False
         self._last_handoff_frame = -10_000
+        self._last_cancel_frame = -10_000
 
     def _is_in_active_clause(self) -> bool:
         return self._frames_since_spoken_word < self.clause_pause_frames
@@ -313,6 +347,7 @@ class VoiceRouterSession:
         self._frames_since_spoken_word = self.clause_pause_frames
         self._in_injected_span = False
         self._last_handoff_frame = -10_000
+        self._last_cancel_frame = -10_000
 
         trace = SessionTrace()
         num_frames = int(user_audio_codes.shape[1]) if user_audio_codes.ndim == 2 else 0
@@ -332,6 +367,12 @@ class VoiceRouterSession:
                 else np.zeros(AUDIO_CODEBOOKS, dtype=np.int32)
             )
             out = self.model.step(frame_idx, u_frame, forced_text_token=forced_tok)
+            out = FrameOutput(
+                text_token=suppress_unforced_result_markers(
+                    out.text_token, forced_tok, self.tokens.pad_id, self.tokens
+                ),
+                audio_codes=out.audio_codes,
+            )
             trace.emitted_text_tokens.append(out.text_token)
             trace.emitted_audio_codes.append(out.audio_codes)
 
@@ -347,8 +388,10 @@ class VoiceRouterSession:
                             delay_frames=result_delay_frames,
                         )
                 elif out.text_token == self.tokens.cancel_id:
-                    trace.cancel_frames.append(frame_idx)
-                    self.orchestrator.on_cancel()
+                    if frame_idx - self._last_cancel_frame >= self.cancel_debounce_frames:
+                        self._last_cancel_frame = frame_idx
+                        trace.cancel_frames.append(frame_idx)
+                        self.orchestrator.on_cancel()
                     self._frames_since_spoken_word = self.clause_pause_frames
                 elif out.text_token not in (self.tokens.pad_id, self.tokens.epad_id):
                     self._frames_since_spoken_word = 0
