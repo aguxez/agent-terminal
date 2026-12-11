@@ -1,7 +1,7 @@
 import 'package:redil/design/motion.dart';
 import 'package:redil/proto/messages.dart';
 import 'package:redil/screens/agent_peek.dart';
-import 'package:redil/screens/hold_to_terminate.dart';
+import 'package:redil/screens/hold_to_confirm.dart';
 import 'package:redil/screens/question_block.dart';
 import 'package:redil/screens/strip_tile.dart';
 import 'package:flutter/services.dart';
@@ -90,14 +90,14 @@ void main() {
     await _open(tester, _agent(leads: '23'));
     expect(find.text('leads this goal'), findsOneWidget);
     expect(find.text('// a lead ends when its goal closes'), findsOneWidget);
-    expect(find.byType(HoldToTerminate), findsNothing);
+    expect(find.byType(HoldToConfirm), findsNothing);
   });
 
   testWidgets('away from devbox it only shows what was last seen', (tester) async {
     final did = await _open(tester, _agent(status: null));
     expect(find.text('last seen · working · nails › tab 3'), findsOneWidget);
     await tester.tap(find.text('Open terminal'));
-    final gesture = await tester.startGesture(tester.getCenter(find.byType(HoldToTerminate)));
+    final gesture = await tester.startGesture(tester.getCenter(find.byType(HoldToConfirm)));
     await tester.pump(tTerminate * 2);
     await gesture.up();
     expect(did, isEmpty);
@@ -106,7 +106,7 @@ void main() {
   testWidgets('terminating takes the whole hold', (tester) async {
     final haptics = recordHaptics(tester);
     final did = await _open(tester, _agent());
-    final button = tester.getCenter(find.byType(HoldToTerminate));
+    final button = tester.getCenter(find.byType(HoldToConfirm));
     var gesture = await tester.startGesture(button);
     await tester.pump(tTerminate ~/ 2);
     await gesture.up();
@@ -117,7 +117,7 @@ void main() {
     gesture = await tester.startGesture(button);
     await tester.pump();
     await tester.pump(tTerminate ~/ 2);
-    final fill = tester.widget<ClipRect>(find.byKey(const ValueKey('terminate fill')));
+    final fill = tester.widget<ClipRect>(find.byKey(const ValueKey('hold fill')));
     expect(fill.clipper!.getClip(const Size(100, 48)).width, closeTo(50, 5));
     await tester.pump(tTerminate ~/ 2);
     expect(did, ['terminate']);
@@ -130,7 +130,7 @@ void main() {
 
   testWidgets('a finger that leaves the row lets go', (tester) async {
     final did = await _open(tester, _agent());
-    final gesture = await tester.startGesture(tester.getCenter(find.byType(HoldToTerminate)));
+    final gesture = await tester.startGesture(tester.getCenter(find.byType(HoldToConfirm)));
     await tester.pump(tTerminate ~/ 2);
     await gesture.moveBy(const Offset(0, -80));
     await tester.pump(tTerminate);
@@ -142,7 +142,7 @@ void main() {
 
   testWidgets('with reduced motion the hold is shorter', (tester) async {
     final did = await _open(tester, _agent(), still: true);
-    final gesture = await tester.startGesture(tester.getCenter(find.byType(HoldToTerminate)));
+    final gesture = await tester.startGesture(tester.getCenter(find.byType(HoldToConfirm)));
     await tester.pump(tTerminateStill);
     expect(did, ['terminate']);
     await gesture.up();
@@ -151,14 +151,14 @@ void main() {
   testWidgets('a keyboard presses twice', (tester) async {
     final haptics = recordHaptics(tester);
     final did = await _open(tester, _agent());
-    final focus = Focus.of(tester.element(find.descendant(of: find.byType(HoldToTerminate), matching: find.byType(Listener)).first));
+    final focus = Focus.of(tester.element(find.descendant(of: find.byType(HoldToConfirm), matching: find.byType(Listener)).first));
     focus.requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(did, isEmpty);
     expect(haptics, isEmpty);
-    expect(find.text(HoldToTerminate.armedLabel), findsWidgets);
+    expect(find.text(HoldToConfirm.terminateArmedLabel), findsWidgets);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(did, ['terminate']);

@@ -1501,7 +1501,7 @@ AppState settingsReadSent(AppState state, String channel) => state.copyWith(sett
 AppState closeGoalSent(AppState state, GoalClose close) => state.copyWith(
     mutations: state.mutations.where((m) => m is! GoalClose || m.acked || m.goal != close.goal).add(close));
 
-/// Forgets why [goal] was not closed, as its menu opens again.
+/// Forgets why [goal] was not closed, as its head folds.
 AppState goalCloseCleared(AppState state, String goal) {
   final close = state.closes[goal];
   if (close == null || close.failure == null) return state;

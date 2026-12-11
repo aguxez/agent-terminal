@@ -30,7 +30,6 @@ Anything that changes what the app shows goes through Open Design first
 ## Things that move on their own
 
 - `screens/home.dart`: `last seen just now` pushes every row down; draw it in the space above the first project.
-- `screens/goal_menu.dart`: a note under the close-goal slide moves the knob under the thumb; keep its room.
 - Bottom sheets (`screens/agent_peek.dart`, `sessions_sheet.dart`, `home_menu.dart`, `workspace_menu.dart`, `canvas/canvas_sheets.dart`): keep the height they opened at.
 - `screens/connect.dart`: a pairing or camera note pushes the viewfinder down; draw it over the viewfinder.
 - `screens/terminal.dart`, `goal_view.dart`: keep one line's room above the box for the working and connection lines.
@@ -68,7 +67,7 @@ Anything that changes what the app shows goes through Open Design first
 - `design/pane.dart`, `screens/composer.dart`, `terminal.dart`, `fold_slot.dart`, `media_tiles.dart`: pane padding, attach and key trays, foot slots and the photo stack animate layout; move them by transforms.
 - `design/motion.dart` (`LightOnce`): rebuilds what it lights on every frame; repaint only the coloured layer.
 - `screens/level_route.dart` and the zen/raw switch: motion starts with the heaviest build; measure on a phone, then defer.
-- `screens/goal_menu.dart`, `workspace_menu.dart`: a sheet's top edge jumps between levels; animate the height.
+- `screens/workspace_menu.dart`: a sheet's top edge jumps between levels; animate the height.
 - `screens/composer.dart` (`AttachedStrip`): the foot and log jump as it comes and goes; fold it.
 - `app.dart`: Home and Settings swap instantly; fade as other routes.
 - `screens/question_controls.dart`: `More ways to allow` rows appear at once and move Deny and Allow.

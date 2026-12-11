@@ -7,7 +7,7 @@ import 'package:redil/native/fake_at_native.dart';
 import 'package:redil/pairing/pair_store.dart';
 import 'package:redil/screen_awake.dart';
 import 'package:redil/screens/agent_peek.dart';
-import 'package:redil/screens/goal_menu.dart';
+import 'package:redil/screens/goal_actions.dart';
 import 'package:redil/screens/goal_view.dart';
 import 'package:redil/screens/home_menu.dart';
 import 'package:redil/screens/media_sheet.dart';
@@ -271,12 +271,13 @@ Future<void> _sweep(WidgetTester tester, Size size) async {
     sweep.shows<WorkspaceMenu>();
   });
   await sweep.popOne();
-  await sweep.step('goal: goal menu', () async {
-    await tester.longPress(find.descendant(of: find.byType(GoalScreen), matching: find.text('Reminder email before each booking')));
+  await sweep.step('goal: head unfolded', () async {
+    await tester.tap(find.descendant(of: find.byType(GoalScreen), matching: find.text('Reminder email before each booking')));
     await sweep.settle();
-    sweep.shows<GoalMenu>();
+    sweep.shows<GoalActions>();
+    await tester.tap(find.descendant(of: find.byType(GoalScreen), matching: find.text('Reminder email before each booking')));
+    await sweep.settle();
   });
-  await sweep.popOne();
   await sweep.step('goal: a task to its peek', () async {
     await tester.tap(find.textContaining('// tasks ·'));
     await sweep.settle();

@@ -21,6 +21,9 @@ import 'canvas_controller.dart' show canvasSpring;
 class BesideBack {
   bool canvasFirst = false;
 
+  /// The docked goal holds its head unfolded.
+  bool goalFirst = false;
+
   static BesideBack? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_BesideScope>()?.back;
 }
@@ -151,7 +154,7 @@ class _GoalBesideState extends State<GoalBeside> with SingleTickerProviderStateM
     return PopScope(
       canPop: !open,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && !_back.canvasFirst) widget.onClose();
+        if (!didPop && !_back.canvasFirst && !_back.goalFirst) widget.onClose();
       },
       child: Stack(
         children: [
@@ -182,7 +185,7 @@ class _GoalBesideState extends State<GoalBeside> with SingleTickerProviderStateM
                   child: DecoratedBox(
                     position: DecorationPosition.foreground,
                     decoration: BoxDecoration(border: Border(left: BorderSide(color: AtColors.line))),
-                    child: SurfaceHandle(seat: this, child: RepaintBoundary(child: shown)),
+                    child: SurfaceHandle(seat: this, child: _BesideScope(back: _back, child: RepaintBoundary(child: shown))),
                   ),
                 ),
               ),

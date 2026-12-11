@@ -12,7 +12,7 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../design/focus_ring.dart';
-import 'hold_to_terminate.dart';
+import 'hold_to_confirm.dart';
 
 /// What a tile draws.
 final class TileAgent {
@@ -248,10 +248,10 @@ class _StripTileState extends State<StripTile> with SingleTickerProviderStateMix
       container: true,
       button: true,
       label: widget.agent.said,
-      hint: armed ? HoldToTerminate.armedLabel : null,
+      hint: armed ? HoldToConfirm.terminateArmedLabel : null,
       onTap: widget.onTap,
       customSemanticsActions: terminable
-          ? {CustomSemanticsAction(label: armed ? HoldToTerminate.armedLabel : 'Terminate'): _press}
+          ? {CustomSemanticsAction(label: armed ? HoldToConfirm.terminateArmedLabel : 'Terminate'): _press}
           : null,
       excludeSemantics: true,
       child: Focus(

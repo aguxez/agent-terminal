@@ -1,4 +1,4 @@
-/// Hold to terminate (decision CJ): an outlined row whose failed-red fill
+/// The held button (decisions CJ, CS): an outlined row whose failed-red fill
 /// grows left to right while held, so it reads as a timer, and draws back on
 /// release. A keyboard or a screen reader presses it twice.
 library;
@@ -13,24 +13,57 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../design/focus_ring.dart';
 
-class HoldToTerminate extends StatefulWidget {
-  const HoldToTerminate({required this.onTerminate, super.key});
+class HoldToConfirm extends StatefulWidget {
+  const HoldToConfirm({
+    required this.label,
+    required this.armedLabel,
+    required this.onCommit,
+    this.busyLabel,
+    this.semanticsSuffix,
+    super.key,
+  });
+
+  /// Hold to terminate (decision CJ).
+  const HoldToConfirm.terminate({required VoidCallback? onTerminate, Key? key})
+      : this(label: terminateLabel, armedLabel: terminateArmedLabel, onCommit: onTerminate, key: key);
+
+  static const terminateLabel = 'Hold to terminate';
+  static const terminateArmedLabel = 'Press again to terminate';
+
+  final String label;
+  final String armedLabel;
+
+  /// Set while the host has not answered: full, saying this, and taking no press.
+  final String? busyLabel;
+
+  /// What a screen reader hears after the label: which thing this acts on.
+  final String? semanticsSuffix;
 
   /// Null while it cannot be sent.
-  final VoidCallback? onTerminate;
-
-  static const label = 'Hold to terminate';
-  static const armedLabel = 'Press again to terminate';
+  final VoidCallback? onCommit;
 
   @override
-  State<HoldToTerminate> createState() => _HoldToTerminateState();
+  State<HoldToConfirm> createState() => _HoldToConfirmState();
 }
 
-class _HoldToTerminateState extends State<HoldToTerminate> with SingleTickerProviderStateMixin {
-  late final _fill = AnimationController(vsync: this);
+class _HoldToConfirmState extends State<HoldToConfirm> with SingleTickerProviderStateMixin {
+  late final _fill = AnimationController(vsync: this, value: widget.busyLabel == null ? 0 : 1);
   Timer? _held;
   int? _pointer;
   bool _armed = false;
+
+  VoidCallback? get _commitNow => widget.busyLabel == null ? widget.onCommit : null;
+
+  @override
+  void didUpdateWidget(HoldToConfirm old) {
+    super.didUpdateWidget(old);
+    if ((old.busyLabel == null) == (widget.busyLabel == null)) return;
+    _held?.cancel();
+    _held = null;
+    _pointer = null;
+    _armed = false;
+    _fill.value = widget.busyLabel == null ? 0 : 1;
+  }
 
   @override
   void dispose() {
@@ -40,7 +73,7 @@ class _HoldToTerminateState extends State<HoldToTerminate> with SingleTickerProv
   }
 
   void _down(PointerDownEvent event) {
-    if (widget.onTerminate == null || _pointer != null) return;
+    if (_commitNow == null || _pointer != null) return;
     _pointer = event.pointer;
     final still = MediaQuery.disableAnimationsOf(context);
     if (still) {
@@ -52,10 +85,10 @@ class _HoldToTerminateState extends State<HoldToTerminate> with SingleTickerProv
   }
 
   void _commit() {
-    final terminate = widget.onTerminate;
-    if (terminate == null) return;
+    final commit = _commitNow;
+    if (commit == null) return;
     unawaited(HapticFeedback.mediumImpact());
-    terminate();
+    commit();
   }
 
   void _move(PointerMoveEvent event) {
@@ -77,7 +110,7 @@ class _HoldToTerminateState extends State<HoldToTerminate> with SingleTickerProv
   }
 
   void _press() {
-    if (widget.onTerminate == null) return;
+    if (_commitNow == null) return;
     if (_armed) {
       setState(() => _armed = false);
       _commit();
@@ -95,13 +128,14 @@ class _HoldToTerminateState extends State<HoldToTerminate> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
-    final live = widget.onTerminate != null;
-    final text = _armed ? HoldToTerminate.armedLabel : HoldToTerminate.label;
+    final live = _commitNow != null;
+    final busy = widget.busyLabel;
+    final text = busy ?? (_armed ? widget.armedLabel : widget.label);
     return Semantics(
       container: true,
       button: true,
       enabled: live,
-      label: text,
+      label: [text, ?widget.semanticsSuffix].join(' '),
       onTap: live ? _press : null,
       excludeSemantics: true,
       child: FocusRing(
@@ -130,7 +164,7 @@ class _HoldToTerminateState extends State<HoldToTerminate> with SingleTickerProv
                     child: AnimatedBuilder(
                       animation: _fill,
                       builder: (_, child) => ClipRect(
-                        key: const ValueKey('terminate fill'),
+                        key: const ValueKey('hold fill'),
                         clipper: _FromLeft(_fill.value),
                         child: child,
                       ),

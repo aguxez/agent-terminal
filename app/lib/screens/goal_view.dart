@@ -1,6 +1,7 @@
-/// A goal (decisions CH, CK): a short head, the tasks folded to one line, the
-/// conversation with its lead opened at the end, and the question that waits
-/// for you docked over the box.
+/// A goal (decisions CH, CK, CS): a short head pinned above the log that
+/// unfolds to its actions, the tasks folded to one line, the conversation with
+/// its lead opened at the end, and the question that waits for you docked over
+/// the box.
 library;
 
 import 'dart:async';
@@ -8,7 +9,6 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
-import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -30,12 +30,14 @@ import '../state/workspace_goals.dart';
 import '../voice/voice_input.dart';
 import 'attach_menu.dart' show pickPhoneFiles;
 import 'box_attach.dart';
+import 'canvas/goal_beside.dart' show BesideBack;
 import 'composer.dart';
 import 'connection_line.dart';
 import 'conversation.dart';
 import '../design/focus_ring.dart';
 import 'fold_slot.dart';
 import 'frame_safe.dart';
+import 'goal_actions.dart';
 import 'goal_calm.dart';
 import 'insets.dart';
 import 'markdown_view.dart';
@@ -76,7 +78,8 @@ class GoalScreen extends StatefulWidget {
     required this.onDeletePost,
     required this.onRetry,
     this.asked,
-    this.onGoalMenu,
+    this.onCloseGoal,
+    this.onClearGoalClose,
     this.onSettings,
     this.pickMedia = sheetMedia,
     this.pickFiles = pickPhoneFiles,
@@ -118,8 +121,12 @@ class GoalScreen extends StatefulWidget {
   final void Function(PendingPost) onDeletePost;
   final VoidCallback onRetry;
 
-  /// Holding the head (decisions BP, BY).
-  final FutureOr<void> Function(ChannelGoal goal)? onGoalMenu;
+  /// Asks the host to close a goal (decision CS); the head unfolds to it.
+  /// Null leaves the head as it is.
+  final bool Function(String channel, String goal)? onCloseGoal;
+
+  /// Forgets why a goal was not closed, as its head folds.
+  final void Function(String goal)? onClearGoalClose;
 
   /// The workspace's channel settings (decision BU).
   final VoidCallback? onSettings;
@@ -237,6 +244,35 @@ final class _Read {
 /// One row of the view's list.
 typedef _Row = ({String anchor, Widget Function() build});
 
+enum _Seat { head, log, foot }
+
+/// The pinned head, the log and the foot under the rail. The foot is laid out
+/// first, as zen's: a tall question shrinks to the view rather than push the
+/// box off. The head takes at most half of what the foot leaves it, and
+/// scrolls; the log has the rest.
+class _Seats extends MultiChildLayoutDelegate {
+  @override
+  void performLayout(Size size) {
+    final width = BoxConstraints.tightFor(width: size.width);
+    var foot = 0.0;
+    if (hasChild(_Seat.foot)) {
+      foot = layoutChild(_Seat.foot, width.copyWith(maxHeight: size.height)).height;
+      positionChild(_Seat.foot, Offset(0, size.height - foot));
+    }
+    var head = 0.0;
+    if (hasChild(_Seat.head)) {
+      final room = math.max(0.0, math.min(size.height / 2, size.height - foot));
+      head = layoutChild(_Seat.head, width.copyWith(maxHeight: room)).height;
+      positionChild(_Seat.head, Offset.zero);
+    }
+    layoutChild(_Seat.log, BoxConstraints.tight(Size(size.width, math.max(0, size.height - head - foot))));
+    positionChild(_Seat.log, Offset(0, head));
+  }
+
+  @override
+  bool shouldRelayout(_Seats old) => false;
+}
+
 /// The rows as laid out from one reading of the goal. A row is built when the
 /// list first asks for it and kept, so typing and the box's motion leave the
 /// conversation's rows as they are.
@@ -293,6 +329,10 @@ class _GoalScreenState extends State<GoalScreen>
   /// The folds you opened: the plan, its tasks, `details` and what is in it.
   final _unfolded = <String>{};
   int _folds = 0;
+
+  /// The head is unfolded to the goal's actions.
+  bool _actions = false;
+  BesideBack? _beside;
 
   /// The task whose question the box answers (a board hold's Reply).
   String? _reply;
@@ -466,6 +506,7 @@ class _GoalScreenState extends State<GoalScreen>
 
   @override
   void dispose() {
+    _beside?.goalFirst = false;
     _markRead();
     if (_watched case final channel?) widget.onUnwatch(channel);
     _lifecycle.dispose();
@@ -489,6 +530,23 @@ class _GoalScreenState extends State<GoalScreen>
         if (!_unfolded.remove(key)) _unfolded.add(key);
         _folds++;
       });
+
+  void _setActions(bool open) {
+    if (!open) widget.onClearGoalClose?.call(widget.goalId);
+    setState(() {
+      _actions = open;
+      // The plan's row gives the actions its place.
+      _folds++;
+    });
+  }
+
+  void _back() => _actions && _read?.goal != null ? _setActions(false) : widget.onBack();
+
+  void _closeGoal() {
+    // A hold that outlives the fold closes nothing.
+    final channel = _channel;
+    if (_actions && channel != null) widget.onCloseGoal?.call(channel, widget.goalId);
+  }
 
   void _openMention(String paneId) {
     if (widget.state.paneById(paneId) case final pane?) widget.onOpenAgent(pane);
@@ -588,6 +646,14 @@ class _GoalScreenState extends State<GoalScreen>
     ModalRoute.isCurrentOf(context);
     final read = _current();
     final rows = _layOut(read);
+    final unfolded = _actions && read.goal != null;
+    _beside = BesideBack.maybeOf(context);
+    _beside?.goalFirst = unfolded;
+    final head = switch ((read.goal, read.summary)) {
+      (final goal?, _) => _head(goal, read),
+      (null, final summary?) => _title(summary.row.title),
+      _ => null,
+    };
     final column = AtColumn(
       child: SafeArea(
         bottom: false,
@@ -595,52 +661,64 @@ class _GoalScreenState extends State<GoalScreen>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _rail(workspace),
-            // As in zen, the foot gets at most the view under the rail, so a
-            // tall question shrinks to fit rather than push the box off.
             Expanded(
-              child: LayoutBuilder(builder: (context, box) => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+              child: CustomMultiChildLayout(
+                delegate: _Seats(),
                 children: [
-                  Expanded(
+                  if (head != null)
+                    LayoutId(
+                      id: _Seat.head,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AtColors.line))),
+                        child: SingleChildScrollView(primary: false, child: head),
+                      ),
+                    ),
+                  LayoutId(
+                    id: _Seat.log,
                     child: Stack(
                       children: [
                         Positioned.fill(child: _conversation(rows)),
                         // Over the list, so its swipe is first in the arena; every
                         // other touch goes through.
-                        Positioned.fill(
-                          child: SurfaceZone(
-                            dir: 1,
-                            begin: () => SurfaceHandle.of(context)?.swipeAway(),
-                            allow: (at) => !scrollsBack(at, viewId: View.of(context).viewId),
-                            child: const SizedBox.expand(),
-                          ),
-                        ),
+                        Positioned.fill(child: _swipes(const SizedBox.expand())),
                       ],
                     ),
                   ),
-                  if (_channel != null)
-                    ConstrainedBox(constraints: BoxConstraints(maxHeight: box.maxHeight), child: _foot(workspace, read)),
+                  if (_channel != null) LayoutId(id: _Seat.foot, child: _foot(workspace, read)),
                 ],
-              )),
+              ),
             ),
           ],
         ),
       ),
     );
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.onBack},
-      child: Focus(
-        autofocus: true,
-        child: ColoredBox(color: AtColors.bg, child: AtPaneSeat(child: column)),
+    return PopScope(
+      canPop: !unfolded,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _setActions(false);
+      },
+      child: CallbackShortcuts(
+        bindings: {const SingleActivator(LogicalKeyboardKey.escape): _back},
+        child: Focus(
+          autofocus: true,
+          child: ColoredBox(color: AtColors.bg, child: AtPaneSeat(child: column)),
+        ),
       ),
     );
   }
+
+  Widget _swipes(Widget child) => SurfaceZone(
+        dir: 1,
+        begin: () => SurfaceHandle.of(context)?.swipeAway(),
+        allow: (at) => !scrollsBack(at, viewId: View.of(context).viewId),
+        child: child,
+      );
 
   Widget _rail(Workspace workspace) => Padding(
         padding: const EdgeInsets.fromLTRB(AtSpace.space1, AtSpace.space2, AtSpace.space1, AtSpace.space2),
         child: Row(
           children: [
-            _RailKey(label: 'Back to the workspace', glyph: GlyphShape.back, onTap: widget.onBack),
+            _RailKey(label: 'Back to the workspace', glyph: GlyphShape.back, onTap: _back),
             const SizedBox(width: AtSpace.space1),
             // The number is what tells two goals apart: only the name is cut.
             Expanded(
@@ -708,7 +786,6 @@ class _GoalScreenState extends State<GoalScreen>
     final goal = read.goal;
     if (goal == null) {
       return [
-        if (read.summary case final summary?) (anchor: 'head', build: () => _title(summary.row.title)),
         if (read.log?.olderFailure != null)
           (
             anchor: 'older',
@@ -722,11 +799,10 @@ class _GoalScreenState extends State<GoalScreen>
       ];
     }
     final rows = <_Row>[
-      (anchor: 'head', build: () => _head(goal, read)),
       if (read.plan.isNotEmpty)
-        (anchor: 'plan', build: () => _plan(goal, read))
+        (anchor: 'plan', build: () => _Fold(open: !_actions, child: () => _plan(goal, read)))
       else if (!goal.isFinished && goal.lead != null)
-        (anchor: 'plan', build: () => _planning(goal)),
+        (anchor: 'plan', build: () => _Fold(open: !_actions, child: () => _planning(goal))),
     ];
     _talk(rows, goal, read);
     if (goalSaid(goal) case final line?) {
@@ -964,12 +1040,26 @@ class _GoalScreenState extends State<GoalScreen>
       if (lead != null) 'lead $lead',
       if (result != null && result.isNotEmpty) result,
     ].join(' · ');
-    final head = Padding(
+    final terms = goal.terms;
+    final unfolds = widget.onCloseGoal != null;
+    final words = Padding(
       padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, AtSpace.space2, AtSpace.edgeSheet, AtSpace.space4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Semantics(header: true, child: Text(title, style: _titleStyle(title))),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: Semantics(header: true, child: Text(title, style: _titleStyle(title)))),
+              if (unfolds) ...[
+                const SizedBox(width: AtSpace.space2),
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: _Chevron(open: _actions, shut: 0, opened: 0.5),
+                ),
+              ],
+            ],
+          ),
           const SizedBox(height: AtSpace.space2),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -982,30 +1072,40 @@ class _GoalScreenState extends State<GoalScreen>
               Expanded(child: Lbl(line, maxLines: 4)),
             ],
           ),
-          if (goal.terms case final terms?) ...[
+          if (terms != null) ...[
             const SizedBox(height: AtSpace.space2),
             Lbl(termsCaption(terms), maxLines: 3),
           ],
         ],
       ),
     );
-    final open = widget.onGoalMenu;
-    if (open == null) return head;
-    return Semantics(
-      onLongPressHint: "the goal's menu",
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.opaque,
-        gestures: {
-          LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-            () => LongPressGestureRecognizer(duration: AtMotion.tHold),
-            (recognizer) => recognizer.onLongPress = () {
-              unawaited(HapticFeedback.selectionClick());
-              unawaited(Future.sync(() => open(goal)));
-            },
+    if (!unfolds) return words;
+    // While this phone's close is in flight the goal already reads canceled.
+    final close = widget.state.closes[goal.id];
+    final closing = close != null && close.failure == null;
+    final terminal = goal.isFinished && !closing ? null : _paneOf(goal.lead);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _swipes(
+          _FoldKey(
+            open: _actions,
+            header: true,
+            label: [title, line, if (terms != null) termsCaption(terms)].join(', '),
+            onTap: () => _setActions(!_actions),
+            child: words,
           ),
-        },
-        child: SelectionContainer.disabled(child: head),
-      ),
+        ),
+        _Fold(
+          open: _actions,
+          child: () => GoalActions(
+            state: widget.state,
+            goal: goal,
+            onClose: _closeGoal,
+            onTerminal: terminal == null ? null : () => widget.onOpenTerminal(terminal),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1024,12 +1124,7 @@ class _GoalScreenState extends State<GoalScreen>
   Widget _planning(ChannelGoal goal) => Container(
         constraints: const BoxConstraints(minHeight: AtSizes.hit),
         padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet, vertical: AtSpace.space2),
-        decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(color: AtColors.line),
-            bottom: const BorderSide(color: Color(0x00000000)),
-          ),
-        ),
+        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0x00000000)))),
         alignment: Alignment.centerLeft,
         child: Lbl('// ${_leadName(goal)} is planning the tasks', maxLines: 2),
       );
@@ -1048,9 +1143,7 @@ class _GoalScreenState extends State<GoalScreen>
           child: Container(
             constraints: const BoxConstraints(minHeight: AtSizes.hit),
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet, vertical: AtSpace.space2),
-            decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: AtColors.line), bottom: BorderSide(color: AtColors.line)),
-            ),
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AtColors.line))),
             child: Row(
               children: [
                 Expanded(child: Lbl(count)),
@@ -1425,7 +1518,9 @@ class _RailKey extends StatelessWidget {
 
 /// A line that opens and shuts what is under it.
 class _FoldKey extends StatelessWidget {
-  const _FoldKey({required this.open, required this.label, required this.onTap, required this.child});
+  const _FoldKey({required this.open, required this.label, required this.onTap, required this.child, this.header = false});
+
+  final bool header;
 
   final bool open;
   final String label;
@@ -1437,6 +1532,7 @@ class _FoldKey extends StatelessWidget {
         child: Semantics(
           container: true,
           button: true,
+          header: header,
           expanded: open,
           label: label,
           excludeSemantics: true,
@@ -1454,15 +1550,19 @@ class _FoldKey extends StatelessWidget {
       );
 }
 
-/// A chevron that points right, and down while open.
+/// A chevron that turns as its fold opens: right to down unless told.
 class _Chevron extends StatelessWidget {
-  const _Chevron({required this.open});
+  const _Chevron({required this.open, this.shut = -0.25, this.opened = 0});
 
   final bool open;
 
+  /// In turns from pointing down.
+  final double shut;
+  final double opened;
+
   @override
   Widget build(BuildContext context) => AnimatedRotation(
-        turns: open ? 0 : -0.25,
+        turns: open ? opened : shut,
         duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFade,
         curve: AtMotion.easeOut,
         child: Glyph(GlyphShape.chevronDown, size: 16, color: AtColors.mu),

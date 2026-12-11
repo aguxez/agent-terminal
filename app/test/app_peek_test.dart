@@ -8,7 +8,7 @@ import 'package:redil/proto/messages.dart';
 import 'package:redil/screen_awake.dart';
 import 'package:redil/screens/agent_peek.dart';
 import 'package:redil/screens/goal_view.dart';
-import 'package:redil/screens/hold_to_terminate.dart';
+import 'package:redil/screens/hold_to_confirm.dart';
 import 'package:redil/screens/pane_switcher.dart';
 import 'package:redil/screens/strip_tile.dart';
 import 'package:redil/screens/terminal.dart';
@@ -237,7 +237,7 @@ void main() {
     await _holdInSwitcher(tester, 'claude 01');
 
     Future<void> terminate() async {
-      final hold = await tester.startGesture(tester.getCenter(find.byType(HoldToTerminate)));
+      final hold = await tester.startGesture(tester.getCenter(find.byType(HoldToConfirm)));
       await tester.pump(const Duration(milliseconds: 1100));
       await hold.up();
       await _settle(tester);

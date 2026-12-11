@@ -23,7 +23,7 @@ import 'package:redil/state/canvas_camera.dart';
 import 'package:redil/state/goal_terms.dart';
 import 'package:redil/state/media.dart';
 import 'package:redil/screens/connect.dart';
-import 'package:redil/screens/goal_menu.dart';
+import 'package:redil/screens/goal_actions.dart';
 import 'package:redil/screens/goal_view.dart';
 import 'package:redil/screens/home.dart';
 import 'package:redil/screens/home_menu.dart';
@@ -324,18 +324,15 @@ void main() {
       ));
     });
   }
-  for (final level in [1, 2]) {
-    _holds('goal menu level $level', () {
-      final state = worstState();
-      return _sheet(GoalMenu(
-        state: state,
-        goal: state.channels['northwind']!.entries.whereType<ChannelGoal>().first,
-        onClose: () {},
-        onTerminal: () {},
-        startAt: level,
-      ));
-    });
-  }
+  _holds('goal actions', () {
+    final state = worstState();
+    return _sheet(GoalActions(
+      state: state,
+      goal: state.channels['northwind']!.entries.whereType<ChannelGoal>().first,
+      onClose: () {},
+      onTerminal: () {},
+    ));
+  });
   _holds('settings', _settings, after: (tester) async {
     for (var i = 0; i < 6; i++) {
       await tester.drag(find.byType(SettingsScreen), const Offset(0, -500));

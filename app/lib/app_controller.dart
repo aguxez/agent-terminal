@@ -1295,7 +1295,7 @@ final class AppController extends ChangeNotifier {
     return sent;
   }
 
-  /// A goal menu opens clean: a refusal from before is not this close's.
+  /// A goal's head folds: a refusal that was read is gone.
   void clearGoalClose(String goal) => _update(goalCloseCleared(_state, goal));
 
   /// Closes [goal] as the person (decision BO). False when the link cannot carry it.

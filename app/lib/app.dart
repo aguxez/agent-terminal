@@ -42,7 +42,6 @@ import 'screens/connect.dart';
 import 'screens/desktop/desk_model.dart';
 import 'screens/desktop/desk_shell.dart';
 import 'screens/frame_safe.dart';
-import 'screens/goal_menu.dart';
 import 'screens/goal_view.dart';
 import 'screens/home.dart';
 import 'screens/home_menu.dart';
@@ -882,10 +881,8 @@ class _RedilAppState extends State<RedilApp> with FrameSafeState<RedilApp> {
       onRetryPost: _controller.retryPost,
       onDeletePost: _controller.deletePost,
       onRetry: _controller.retry,
-      onGoalMenu: (held) {
-        final channel = _controller.state.channelOf(workspaceId)?.id;
-        return channel == null ? null : _openGoalMenu(channel, held);
-      },
+      onCloseGoal: _controller.closeGoal,
+      onClearGoalClose: _controller.clearGoalClose,
       onSettings: () => _openChannelSettings(workspaceId),
       voice: _controller.settings.dictation ? _voice : null,
       onVoiceSettings: _openSettingsOver,
@@ -1069,37 +1066,6 @@ class _RedilAppState extends State<RedilApp> with FrameSafeState<RedilApp> {
         ),
       ),
     );
-  }
-
-  /// Holding a goal line (decision BP): the goal, and closing it.
-  Future<void> _openGoalMenu(String channel, ChannelGoal goal) async {
-    _controller.clearGoalClose(goal.id);
-    await atSheet<void>(
-      context: _navigator.currentContext!,
-      backgroundColor: const Color(0x00000000),
-      barrierColor: AtColors.scrim,
-      isScrollControlled: true,
-      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
-      builder: (_) => ListenableBuilder(
-        listenable: _controller,
-        builder: (_, _) => GoalMenu(
-          state: _controller.state,
-          goal: goalIn(_controller.state, channel, goal.id) ?? goal,
-          onClose: () => _controller.closeGoal(channel, goal.id),
-          onTerminal: switch (goal.lead) {
-            AgentAuthor(:final pane?) when !goalFinished(goal) => () {
-                final lead = _controller.state.paneById(pane);
-                if (lead == null) return;
-                _navigator.currentState?.pop();
-                _controller.noteOpened(lead);
-                _openTerminal(lead, since: isReady(lead));
-              },
-            _ => null,
-          },
-        ),
-      ),
-    );
-    _controller.clearGoalClose(goal.id);
   }
 
   /// The workspace a menu just made, until its row's light has settled.

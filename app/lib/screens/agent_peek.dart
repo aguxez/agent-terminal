@@ -13,7 +13,7 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../design/focus_ring.dart';
-import 'hold_to_terminate.dart';
+import 'hold_to_confirm.dart';
 import 'menu_parts.dart';
 import 'question_block.dart';
 import 'strip_tile.dart';
@@ -179,7 +179,7 @@ class AgentPeek extends StatelessWidget {
       if (tile.leads != null)
         const Lbl('// a lead ends when its goal closes', maxLines: 2)
       else
-        HoldToTerminate(onTerminate: live && !terminating ? onTerminate : null),
+        HoldToConfirm.terminate(onTerminate: live && !terminating ? onTerminate : null),
       if (refused case final reason?) ...[
         MenuNote("// ${tile.name} wasn't terminated", alert: true),
         const SizedBox(height: AtSpace.space2),
