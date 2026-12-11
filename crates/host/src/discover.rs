@@ -45,6 +45,19 @@ pub fn published_pair_url(status_json: &str, pair_port: u16) -> Option<String> {
     found.into_iter().next()
 }
 
+/// The tailnet ports `tailscale serve status --json` already publishes.
+pub fn published_ports(status_json: &str) -> Vec<u16> {
+    let Ok(status) = serde_json::from_str::<Value>(status_json) else { return Vec::new() };
+    let mut ports: Vec<u16> = status.get("TCP").and_then(Value::as_object).map(|tcp| tcp.keys().filter_map(|port| port.parse().ok()).collect()).unwrap_or_default();
+    ports.sort_unstable();
+    ports
+}
+
+/// `tailscale serve status --json`, if Tailscale answers.
+pub fn serve_status() -> Option<String> {
+    tailscale(&["serve", "status", "--json"])
+}
+
 /// This computer's tailnet IPv4 address, if Tailscale is up.
 pub fn this_tailnet_ip() -> Option<Ipv4Addr> {
     tailscale(&["ip", "-4"]).as_deref().and_then(tailnet_ip)
@@ -52,7 +65,7 @@ pub fn this_tailnet_ip() -> Option<Ipv4Addr> {
 
 /// The pairing URL published for `pair_port`, if any.
 pub fn this_pair_url(pair_port: u16) -> Option<String> {
-    tailscale(&["serve", "status", "--json"]).and_then(|json| published_pair_url(&json, pair_port))
+    serve_status().and_then(|json| published_pair_url(&json, pair_port))
 }
 
 fn tailscale(args: &[&str]) -> Option<String> {
@@ -72,6 +85,12 @@ mod tests {
             "devbox.tail5b0feb.ts.net:8456": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:27492"}}}
         }
     }"#;
+
+    #[test]
+    fn published_ports_are_the_tcp_keys() {
+        assert_eq!(published_ports(DEVBOX), vec![443, 8451, 8456]);
+        assert!(published_ports("{}").is_empty());
+    }
 
     #[test]
     fn the_first_ipv4_line_is_the_address() {

@@ -34,6 +34,7 @@ pub(crate) mod runtime;
 pub mod push;
 pub(crate) mod sent_media;
 pub mod serve;
+pub mod setup;
 pub mod skills;
 pub(crate) mod state;
 pub(crate) mod stops;

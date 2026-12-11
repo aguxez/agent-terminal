@@ -71,6 +71,7 @@ Every tap that asks the host for something shows its effect at the tap, never af
 - Never bind `0.0.0.0` or the tailnet IP. The host binds `127.0.0.1` only. Publishing uses `devbox-expose` (slot 8456 is the real host's pairing).
 - Don't restart `osewa.service`, `herdr.service`, `herdr-core.service`, `redil-core.service`, `redil-board.service`, `redil-voice.service` or `open-design.service`.
 - Every host on devbox shares `~/.config/osewa/devices`, and `osewa enroll` replaces the line that holds the same name, whoever's key it has (`docs/architecture/DECISIONS.md` 12). Any host you start for a test runs with `--device-name-prefix at-dev-` (or `AT_DEVICE_NAME_PREFIX=at-dev-`), so its enrollments read `at-dev-<label> · <key fingerprint>`. When done, remove only your own `at-dev-*` lines. Never delete or rewrite another device's line, and never restore the whole file from a copy: either can lock Miguel's phone out (`auth: device not enrolled`).
+- Never run `redil setup` on devbox without `--dry-run`: the hosts there are the infra role's, and setup would install its own `redil.service`, start a herdr-core session and publish a tailnet slot.
 - Never pair anything against the real host (`127.0.0.1:27491`/`27492`, mint socket `/run/user/1000/redil-core/pair.sock`). The old TUI host on `7461`/`7462` is retired (decision 105); a test host still must not take those ports for granted, since anyone may run one there.
 - No secrets in the repo, logs or commits.
 

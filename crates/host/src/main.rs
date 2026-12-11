@@ -1,4 +1,4 @@
-//! CLI entry point: `init`, `serve`, `pair`, `mirror`, `guard`, `agent`, `a2a`, `skills`.
+//! CLI entry point: `setup`, `init`, `serve`, `pair`, `mirror`, `guard`, `agent`, `a2a`, `skills`.
 
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use at_a2a::{LeadReply, LeadRequest, TaskId};
 use at_host::agent::run::{self as agent, AgentOptions, Harness};
-use at_host::{a2a as lead, a2a_dashboard, a2a_events, a2a_log, config, guard, hc, mirror, pair, serve, skills};
+use at_host::{a2a as lead, a2a_dashboard, a2a_events, a2a_log, config, guard, hc, mirror, pair, serve, setup, skills};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
@@ -28,6 +28,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Make this computer a Redil host: check and set up Tailscale, osewa,
+    /// herdr-core, the pairing address and the background service, then pair.
+    Setup(SetupArgs),
     /// Write a starter ~/.config/redil/config.toml.
     Init(InitArgs),
     /// Serve the gateway and the pairing endpoint for one herdr session.
@@ -45,6 +48,25 @@ enum Command {
     A2a(A2aArgs),
     /// Install, remove, or inspect Redil's bundled agent skills across harnesses.
     Skills(SkillsArgs),
+}
+
+#[derive(Debug, Args)]
+struct SetupArgs {
+    /// Config file path, instead of ~/.config/redil/config.toml. Env: REDIL_CONFIG.
+    #[arg(long, env = "REDIL_CONFIG", value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// herdr-core session to serve (default: the config's, else `default`).
+    #[arg(long)]
+    session: Option<String>,
+    /// Do every step without asking.
+    #[arg(long, short = 'y')]
+    yes: bool,
+    /// Show what would be done and change nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Stop before showing a pairing code.
+    #[arg(long)]
+    no_pair: bool,
 }
 
 #[derive(Debug, Args)]
@@ -515,6 +537,16 @@ struct MirrorArgs {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Setup(args) => {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            runtime.block_on(setup::run(setup::SetupOptions {
+                config: args.config,
+                session: args.session,
+                yes: args.yes,
+                dry_run: args.dry_run,
+                no_pair: args.no_pair,
+            }))
+        }
         Command::Init(args) => {
             let path = match args.path {
                 Some(path) => path,

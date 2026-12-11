@@ -19,8 +19,9 @@ do it: open your agent in this folder and say
 
 > Set up Redil for me, following SETUP.md.
 
-It will go through each step and ask you for the few things only you can do,
-like signing in to Tailscale and scanning a code with your phone.
+It builds Redil and runs `redil setup`, one command that checks and sets up
+everything else, and asks you for the few things only you can do, like signing
+in to Tailscale and scanning a code with your phone.
 
 [SETUP.md](SETUP.md) is that guide, if you'd rather read it yourself.
 

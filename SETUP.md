@@ -33,13 +33,13 @@ Ask these and write the answers down; later steps use them.
 
 1. **Which computer is the host?** It must stay on and awake while the person
    wants to reach their agents. Linux is what Redil is run on day to day. macOS
-   works for the host too, with the one extra setting noted in step 6.
+   works for the host too, with the extra settings noted in step 3.
 2. **Do they already use Tailscale?** If yes, which account. If no, they will
    need to create a free account in step 1.
 3. **Which agents do they use?** Any of Claude Code, Codex, Hermes, Antigravity.
    They should already be installed and signed in on the host; Redil does not
    install them.
-4. **Which phone?** Android, iPhone, or a Mac. Step 8 depends on it.
+4. **Which phone?** Android, iPhone, or a Mac. Step 4 depends on it.
 
 Run every command below **on the host**, as the person's own user, never as root
 unless the step says `sudo`.
@@ -67,79 +67,16 @@ Ask the person to also:
   **MagicDNS** and **HTTPS Certificates**. Pairing needs an HTTPS address, and
   these two settings give the host one.
 
-Check, and record two values:
+Check:
 
 ```bash
-tailscale ip -4                                            # TS_IP, e.g. 100.64.0.1
-tailscale status --json | python3 -c 'import sys,json; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'
-                                                           # TS_NAME, e.g. mybox.tail1234.ts.net
+tailscale ip -4          # prints an address such as 100.64.0.1
 ```
 
-Both must print a value. If `TS_NAME` is empty, MagicDNS is off: go back to the
-person.
+## 2. Build and install redil
 
-## 2. herdr and herdr-core
-
-Why: herdr-core is where the agents run. Redil reads one herdr-core **session**
-(a named set of terminals; Redil's default is `default`). herdr's installer
-puts both `herdr` and herdr-core's command, `hc`, on the computer.
-
-```bash
-curl -fsSL https://herdr.dev/install.sh | sh     # or: brew install herdr
-herdr --version
-hc --version
-```
-
-Install herdr's integration for each agent the person uses, so herdr can tell
-when an agent is working, done, or waiting on them:
-
-```bash
-herdr integration install claude     # Claude Code
-herdr integration install codex      # Codex
-herdr integration install hermes     # Hermes
-herdr integration install antigravity-cli   # Antigravity
-```
-
-Run only the lines for agents they use. Without one, Redil still follows the
-agent by reading its screen; Antigravity needs its integration. If a name is
-refused, run `herdr integration --help` for the current names; herdr's own
-guide is https://herdr.dev/agent-guide.md.
-
-Start the session. Always name it: `hc` reads the session from `HC_SESSION`,
-and every `hc` command below needs the same one.
-
-```bash
-HC_SESSION=default hc server start
-HC_SESSION=default hc server status      # running
-```
-
-Agents can then be started from the phone, or on the host with
-`HC_SESSION=default hc run claude` (or `codex`, `hermes`, `agy`).
-
-## 3. osewa
-
-Why: osewa is the encrypted link the phone uses. It must listen on the
-Tailscale address, so only the person's own devices can reach it.
-
-```bash
-curl -fsSL https://osewa.dev/install.sh | sh                  # installs into ~/.local/bin
-~/.local/bin/osewa service install --listen TS_IP:7322        # TS_IP from step 1
-```
-
-`service install` runs osewa as a background service that starts with the
-computer. Check it is listening:
-
-```bash
-ss -ltn | grep 7322          # Linux; on macOS: lsof -iTCP:7322 -sTCP:LISTEN
-```
-
-Do not pass `--no-forward`: the app reaches Redil through osewa's port
-forwarding. Do not run `osewa enroll` yourself; Redil does that when the phone
-pairs.
-
-## 4. Build and install redil
-
-Why: `redil` is the host program from this repository.
+Why: `redil` is the host program from this repository, and `redil setup` in the
+next step does the rest.
 
 It needs Rust. If `cargo --version` fails, install it from https://rustup.rs
 (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`, then open a
@@ -157,86 +94,69 @@ install -m 755 target/release/redil ~/.local/bin/redil
 If `~/.local/bin` is not on the person's `PATH`, use the full path in every
 command below.
 
-## 5. Publish the pairing address
+## 3. Run `redil setup`
 
-Why: when the phone pairs, it sends its key to the host once, over HTTPS. Redil
-serves that on `127.0.0.1:7462` only; Tailscale gives it an HTTPS address on the
-tailnet. Nothing is exposed to the internet.
+Why: one command checks everything the host needs and sets up what is missing:
 
-```bash
-tailscale serve --bg --https=8455 http://127.0.0.1:7462
-tailscale serve status
-```
+| Step | What it does if missing |
+| --- | --- |
+| Tailscale signed in | Stops and says how (it needs the person). |
+| osewa, the encrypted link | Installs it (`osewa.dev/install.sh`) and runs it as a background service on the Tailscale address only. |
+| herdr and herdr-core, where agents run | Installs them (`herdr.dev/install.sh`) and starts the session `default`. |
+| The pairing address | Publishes it with `tailscale serve` on the first free port from 8455, reachable only from the person's own devices. |
+| The background service | Installs `~/.config/systemd/user/redil.service` and starts it. |
 
-The status must show `https://TS_NAME:8455` proxying to
-`http://127.0.0.1:7462`. Port 8455 is a choice; any free port works, as long as
-`pair_url` in step 6 uses the same one. If `serve` says HTTPS is not enabled,
-the person has not turned on HTTPS Certificates (step 1).
-
-## 6. Settings: usually none
-
-Why: there is normally nothing to configure. Redil reads the herdr-core session
-`default`, names itself after the computer, and works out the two addresses the
-pairing code needs when `redil pair` runs: the Tailscale IP from `tailscale ip
--4` with osewa's port, and the HTTPS address step 5 published for its pairing
-port. `redil pair` also finds the running host by itself.
-
-Write a config only to change something. `redil init` writes
-`~/.config/redil/config.toml` with every setting commented out; uncomment the
-ones needed:
-
-- `session`, if the herdr-core session from step 2 is not called `default`.
-- `host_name`, to show a nicer name than the computer's in the app.
-- On macOS, `mint_socket = "~/.local/state/redil/pair.sock"` and `socket` set
-  to herdr-core's socket for the session (`HC_SESSION=default hc server status`
-  shows it): macOS has no `XDG_RUNTIME_DIR`, which is where Redil looks for
-  both otherwise.
-
-Every setting, what it is for and its flag are in
-[Settings reference](#settings-reference) below.
-
-## 7. Run redil as a service
-
-Why: the gateway has to keep running after the terminal closes and come back
-after a restart. The unit also starts the herdr-core session first, so a reboot
-brings both back. `HC_SESSION` must match `session` in the config.
-
-On Linux, with systemd:
+First look at the plan; it changes nothing:
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cat > ~/.config/systemd/user/redil.service <<'EOF'
-[Unit]
-Description=Redil host
-After=network-online.target
-
-[Service]
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-Environment=HC_SESSION=default
-ExecStartPre=-/usr/bin/env hc server start
-ExecStart=%h/.local/bin/redil serve
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-EOF
-systemctl --user daemon-reload
-systemctl --user enable --now redil.service
-sudo loginctl enable-linger "$USER"     # keep it running when the person is logged out
+redil setup --dry-run
 ```
 
-Check:
+Each line reads `✓` (already fine), `→` (setup will do it), `✗` (only the
+person can do it, with the exact command or link) or `·` (worth knowing).
+**Stop and ask the person** about any `✗`. The usual ones:
+
+- Tailscale is not signed in: `sudo tailscale up`, then sign in.
+- `tailscale serve` is refused: run `sudo tailscale set --operator=$USER` once,
+  or turn on **HTTPS Certificates** at https://login.tailscale.com/admin/dns.
+
+Show the person the `→` lines. When they agree, run it for real; `--yes` does
+every step without asking each time:
 
 ```bash
-systemctl --user status redil.service      # active (running)
-journalctl --user -u redil.service -n 30   # no errors
-ss -ltn | grep -E '7461|7462'              # both on 127.0.0.1
+redil setup --yes
 ```
 
-On macOS, run `redil serve` in a terminal for now, or ask the person whether
-they want a launchd agent written for it.
+It finishes by printing a pairing QR code (step 4). Running it again only does
+what is still missing, so it is also the check that a host is healthy.
 
-## 8. Get the app and pair the phone
+The `·` line about logging out means the service stops when the person logs out
+of the computer; `sudo loginctl enable-linger $USER` keeps it running. Ask
+before running it.
+
+Then install herdr's integration for each agent the person uses, so herdr can
+tell when an agent is working, done, or waiting on them:
+
+```bash
+herdr integration install claude            # Claude Code
+herdr integration install codex             # Codex
+herdr integration install hermes            # Hermes
+herdr integration install antigravity-cli   # Antigravity
+```
+
+Run only the lines for agents they use. Without one, Redil still follows the
+agent by reading its screen; Antigravity needs its integration. If a name is
+refused, run `herdr integration --help` for the current names.
+
+There is normally nothing to configure. To change the session name, the name
+the app shows or anything else, see [Settings reference](#settings-reference)
+and run `redil setup` again.
+
+On macOS, which has no systemd, setup stops at the service and asks for
+`redil serve` to run in a terminal that stays open. Set `mint_socket` and
+`socket` there first, as the settings reference says.
+
+## 4. Get the app and pair the phone
 
 Why: pairing enrolls the phone's own key with osewa, so only that phone can
 connect.
@@ -250,20 +170,14 @@ Getting the app:
   (see [docs/workloop/MACOS.md](docs/workloop/MACOS.md)).
 - **iPhone:** see [docs/workloop/IOS.md](docs/workloop/IOS.md).
 
-Then, on the host:
+`redil setup` ends with a QR code and a link; `redil pair` prints a fresh one
+any time. **Ask the person** to make sure the Tailscale app is connected on the
+phone, open Redil, and scan the code from the Connect screen (or open the link
+on the phone). The code expires after two minutes.
 
-```bash
-redil pair
-```
-
-It prints a QR code and a link. **Ask the person** to make sure the Tailscale
-app is connected on the phone, open Redil, and scan the code from the Connect
-screen (or open the link on the phone). The code expires after two minutes;
-run `redil pair` again for a fresh one.
-
-Check: the app shows the host's name and the herdr session's workspaces. Ask
-the person to start an agent in herdr on the host; it should appear on the
-phone within a few seconds.
+Check: the app shows the host's name. Ask the person to start an agent (from
+the phone, or on the host with `HC_SESSION=default hc run claude`); it should
+appear on the phone within a few seconds.
 
 Setup is done here. Everything below is optional.
 
@@ -302,8 +216,8 @@ What this means for a person setting up their own host:
 - **With their own build of the app**, they create a Firebase project, build the
   app with its `FIREBASE_*` values, and download a service account key from the
   Firebase console (Project settings → Service accounts → Generate new private
-  key). Then add `--fcm-service-account /path/to/key.json` to `ExecStart` in
-  step 7. Keep the file readable by the person only (`chmod 600`), and never
+  key). Then set `AT_FCM_SERVICE_ACCOUNT=/path/to/key.json` for the service
+  (see the flags-only table below). Keep the file readable by the person only (`chmod 600`), and never
   commit it or paste it anywhere.
 
 The Mac app needs none of this: its notes come over the app's own connection
@@ -354,10 +268,10 @@ start.
 | `session` | `default` | The herdr-core session (or herdr session, with `runtime = "tui"`) to show on the phone. | `--session` / `REDIL_SESSION` |
 | `host_name` | the computer's hostname | The name the app shows for this host. | `--host-name` / `REDIL_HOST_NAME` |
 | `addr` | detected: Tailscale IP and `7322` (the SSH port with `--ssh`) | The address the phone connects to. Goes into the pairing code. Set it only if osewa listens on another port. | `--addr` / `REDIL_ADDR` |
-| `pair_url` | detected: the `tailscale serve` address of `pair_port` | The HTTPS address the phone sends its key to when it pairs (step 5), ending in `/pair`. Goes into the pairing code. Set it only if pairing is published some other way. | `--pair-url` / `REDIL_PAIR_URL` |
+| `pair_url` | detected: the `tailscale serve` address of `pair_port` | The HTTPS address the phone sends its key to when it pairs (`redil setup` publishes it), ending in `/pair`. Goes into the pairing code. Set it only if pairing is published some other way. | `--pair-url` / `REDIL_PAIR_URL` |
 | `runtime` | `core` | `core` reads herdr-core; `tui` reads the herdr app instead. | `--runtime` |
 | `gateway_port` | `7461` | Local port the app's connection arrives on, through osewa. Change only if 7461 is taken. | `--gateway-port` |
-| `pair_port` | `7462` | Local port pairing is served on; step 5 publishes it. | `--pair-port` |
+| `pair_port` | `7462` | Local port pairing is served on; `redil setup` publishes it. | `--pair-port` |
 | `socket` | from the session name | herdr-core's (or herdr's) socket. Set it on macOS, or if it lives somewhere unusual. | `--socket` / `HC_SOCKET` |
 | `mint_socket` | `$XDG_RUNTIME_DIR/redil/pair.sock` | Where the host listens for `redil pair`. `redil pair` finds a running host without it; with several running, it lists them. Set it on macOS. | `--mint-socket` |
 | `osewa_bin` | `~/.local/bin/osewa`, else `osewa` on `PATH` | The osewa program used to enroll phones. | `--osewa-bin` / `REDIL_OSEWA_BIN` |
@@ -366,26 +280,33 @@ start.
 | `agents_config` | none | The agents TOML above. | `--agents-config` |
 | `a2a_socket` | `$XDG_RUNTIME_DIR/redil/a2a.sock` | Where leads reach the host with `redil a2a` (advanced, board only). | `--a2a-socket` |
 
-**Flags only** (put them on `ExecStart` in step 7):
+**Flags only.** Set these for the background service through their environment
+variable, in a drop-in that `redil setup` leaves alone (it rewrites
+`redil.service` itself): run `systemctl --user edit redil.service`, add
+`[Service]` and one `Environment=NAME=value` line each, then
+`systemctl --user restart redil.service`.
 
 | Flag | What it is for |
 | --- | --- |
 | `--fcm-service-account PATH` (`AT_FCM_SERVICE_ACCOUNT`) | Phone notifications; see above. |
 | `--push-outbox DIR` (`AT_PUSH_OUTBOX`) | Writes each sealed notification to a folder instead of sending it. For testing. |
 | `--device-name-prefix PREFIX` (`AT_DEVICE_NAME_PREFIX`) | Prefixes every enrolled phone's name, to mark a test host. |
-| `--server-key KEY` | osewa's public key, instead of reading it from osewa's own files. Rarely needed. |
-| `--hermes-home DIR`, `--hermes-gateway-lock-dir DIR` | Give Hermes agents their own home (herdr-core only). |
+| `--server-key KEY` | osewa's public key, instead of reading it from osewa's own files. Rarely needed; no environment variable, so it needs a unit of your own. |
+| `--hermes-home DIR`, `--hermes-gateway-lock-dir DIR` | Give Hermes agents their own home (herdr-core only). No environment variable, so it needs a unit of your own. |
 | `--driver-workers BOOL`, `--driver-kinds LIST` (`AT_DRIVER_WORKERS`, `AT_DRIVER_KINDS`) | Headless workers with a Board (advanced). |
 
 ## When something is wrong
+
+Start with `redil setup --dry-run`: it checks every piece and says what is
+missing, changing nothing.
 
 | Symptom | Likely cause | Check |
 | --- | --- | --- |
 | `redil pair` says no Redil host is running | `redil serve` is not running | `systemctl --user status redil.service`; on macOS, the same `mint_socket` in the config both read |
 | `redil pair` says pairing is not published | Step 5 not done, or published for another port | `tailscale serve status` shows `http://127.0.0.1:7462` (or your `pair_port`) |
 | `redil pair` cannot find the Tailscale address | Tailscale is off or signed out on the host | `tailscale ip -4` prints an address |
-| Phone says it cannot reach the pairing address | Tailscale off on the phone, or step 5 not published, or `pair_url` wrong | `tailscale serve status`; open `pair_url` in the phone's browser (a "not found" or "method" error there means it is reachable) |
-| Paired, but the phone never connects | osewa not listening on `TS_IP:7322`, or `addr` wrong | `ss -ltn \| grep 7322`; compare with `addr` |
+| Phone says it cannot reach the pairing address | Tailscale off on the phone, or pairing not published (`redil setup` does it), or `pair_url` wrong | `tailscale serve status`; open `pair_url` in the phone's browser (a "not found" or "method" error there means it is reachable) |
+| Paired, but the phone never connects | osewa not listening on the Tailscale address, or `addr` wrong | `redil setup --dry-run` shows whether osewa is listening |
 | `auth: device not enrolled` | The phone's enrollment was removed from `~/.config/osewa/devices` | Pair again with `redil pair` |
 | Connected, but no agents | Wrong `session`, or herdr-core not running | `HC_SESSION=default hc ls` lists the agents; `session` matches it |
 | `redil serve` exits at start | A typo in the config, or a port already taken | `journalctl --user -u redil.service -n 50` names the line or the port |
