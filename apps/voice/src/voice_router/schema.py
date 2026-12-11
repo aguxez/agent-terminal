@@ -45,8 +45,9 @@ class ControlTokens:
     so special tokens never collide with ordinary text pieces.
     """
 
-    pad_id: int = 0
-    epad_id: int = 3
+    # Moshi's own text pad (existing_text_padding_id) and end-of-pad, which marks the frame before a word.
+    pad_id: int = 3
+    epad_id: int = 0
     handoff_id: int = 32_000
     cancel_id: int = 32_001
     result_start_id: int = 32_002

@@ -26,7 +26,8 @@ When changing model architecture, Moshi version, LoRA targets, or loss logic:
 3. Keep training and evaluation seeds strictly disjoint:
    - Training + in-run validation: `--seed 42` (`--split train` / `--split val`).
    - Out-of-sample benchmark: `--seed 99` (never used in training).
-4. Always pass `--tokenizer spm` everywhere on GPU (synthesis, eval, and `runtime.demo` / `MockAsyncOrchestrator`) so injected `<RESULT>` tokens match Moshi's SentencePiece vocabulary.
+4. `ControlTokens.pad_id` is Moshi's text pad (`3`) and `epad_id` its end-of-pad (`0`, the frame before a word), as `LMModel.existing_text_padding_id` and `existing_text_end_padding_id` say. Run 1 had them swapped, so its silences trained toward "a word starts next".
+5. Always pass `--tokenizer spm` everywhere on GPU (synthesis, eval, and `runtime.demo` / `MockAsyncOrchestrator`) so injected `<RESULT>` tokens match Moshi's SentencePiece vocabulary.
 
 ## 4. Evaluation & Promotion Gates (Before Starting Run N+1)
 
