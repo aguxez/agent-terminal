@@ -81,7 +81,7 @@ fn main() -> serde_json::Result<()> {
     };
     let q = |kind| Question { pane: PaneId("w1:p1".into()), episode: 40, text: "Run this command?".into(), kind };
     let server = vec![
-        ServerMsg::Welcome { proto: PROTO_VERSION, host: "devbox".into(), session: "pi".into(), mirror_argv: vec!["/home/u/.local/bin/redil".into(), "mirror".into(), "{pane}".into()], phone_sizing: false, launchers: vec![Launcher { kind: "hermes".into(), args: vec!["--tui".into()] }] },
+        ServerMsg::Welcome { proto: PROTO_VERSION, host: "devbox".into(), session: "pi".into(), mirror_argv: vec!["/home/u/.local/bin/redil".into(), "mirror".into(), "{pane}".into()], phone_sizing: false, goal_done_notes: true, launchers: vec![Launcher { kind: "hermes".into(), args: vec!["--tui".into()] }] },
         ServerMsg::Fleet(fleet),
         ServerMsg::Changed { revision: Revision(4), workspace: WorkspaceId("w1".into()), pane: pane("w1:p1", agent(AgentStatus::Done)) },
         ServerMsg::Gone { revision: Revision(5), pane: PaneId("w1:p3".into()) },
@@ -481,7 +481,7 @@ fn main() -> serde_json::Result<()> {
         },
         ClientMsg::SetChannelSettings { request: 28, channel: ChannelId("nails".into()), role: AgentRole::Workers, choice: None },
         ClientMsg::ReadModels { harness: "hermes".into() },
-        ClientMsg::RegisterPush { request: 14, push: PushRegistration { platform: PushPlatform::Android, token: "fcm-token".into(), key: "AAAA".into(), device: "BBBB".into(), kinds: vec![NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds] } },
+        ClientMsg::RegisterPush { request: 14, push: PushRegistration { platform: PushPlatform::Android, token: "fcm-token".into(), key: "AAAA".into(), device: "BBBB".into(), kinds: vec![NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds, NotifyKind::Done] } },
         ClientMsg::UnregisterPush { request: 15, key: "AAAA".into() },
         ClientMsg::RegisterPush { request: 16, push: PushRegistration { platform: PushPlatform::Desktop, token: "link".into(), key: "AAAA".into(), device: "BBBB".into(), kinds: vec![NotifyKind::Approvals] } },
         ClientMsg::GoalAct { request: 41, channel: ChannelId("nails".into()), goal: TaskId("21".into()), act: GoalAct::Nudge },
@@ -513,6 +513,7 @@ fn main() -> serde_json::Result<()> {
         PushNote::Held { host: "devbox".into(), session: "pi".into(), at: 1_795_340_004, channel: ChannelId("nails".into()), task: TaskId("23".into()), goal: true, harness: Harness::Claude, agent: "claude-2".into(), place: "nails › #23".into(), text: "ship it?".into() },
         PushNote::HoldLifted { host: "devbox".into(), session: "pi".into(), at: 1_795_340_005, channel: ChannelId("nails".into()), task: TaskId("6".into()) },
         PushNote::GoalFailed { host: "devbox".into(), session: "pi".into(), at: 1_795_340_006, channel: ChannelId("nails".into()), goal: TaskId("30".into()), agent: Some("hermes-3".into()), place: "nails › #30".into(), reason: Some("tests failed: 3 of 41".into()) },
+        PushNote::GoalDone { host: "devbox".into(), session: "pi".into(), at: 1_795_340_007, channel: ChannelId("nails".into()), goal: TaskId("31".into()), agent: Some("claude-4".into()), place: "nails › #31".into(), result: Some("merged: a note when a goal is done, with its own switch.".into()) },
     ] {
         print!("{}", encode_line(&n)?);
     }

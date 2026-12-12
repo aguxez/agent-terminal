@@ -44,7 +44,8 @@ Future<ServerSocket> _gateway(List<String> heard, List<String> Function(String l
   return server;
 }
 
-String _welcome() => jsonEncode(const Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: []).toJson());
+String _welcome({bool goalDoneNotes = false}) =>
+    jsonEncode(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: const [], goalDoneNotes: goalDoneNotes).toJson());
 
 void main() {
   late NotificationKeyPair key;
@@ -108,6 +109,43 @@ void main() {
 
     expect(outcome.failure, isNull);
     expect(heard.any((line) => line.contains('"register_push"') && line.contains('"device":"ZmFrZQ=="')), isTrue);
+  });
+
+  for (final knows in [false, true]) {
+    test('over a link of its own, Finished goals is named only to a host that knows it ($knows)', () async {
+      final heard = <String>[];
+      final server = await _gateway(heard, (line) {
+        if (line.contains('"hello"')) return [_welcome(goalDoneNotes: knows)];
+        final request = jsonDecode(line) as Map<String, Object?>;
+        return [jsonEncode(PushRegisteredMsg(request['request']! as int).toJson())];
+      });
+      addTearDown(server.close);
+
+      await registerOffline(
+        pairing: _pairing(gatewayPort: server.port),
+        message: due(PushRegistrar(), 'a')!,
+        native: FakeAtNative(connectDelay: const Duration(milliseconds: 5)),
+      );
+
+      final sent = heard.singleWhere((line) => line.contains('"register_push"'));
+      expect(sent.contains('"done"'), knows);
+      expect(sent, contains('"holds"'));
+    });
+  }
+
+  test('over the live link, Finished goals waits for a host that knows it', () {
+    final registrar = PushRegistrar();
+    RegisterPushMsg? live({required bool knows}) => registrar.due(
+          hostId: 'a',
+          state: const AppState().copyWith(connection: Connection.live, goalDoneNotes: knows),
+          token: 'fcm',
+          key: key,
+          device: 'ZmFrZQ==',
+          kinds: NotifyKind.values.toSet(),
+          platform: PushPlatform.android,
+        );
+    expect(live(knows: false)!.push.kinds, isNot(contains(NotifyKind.done)));
+    expect(live(knows: true)!.push.kinds, contains(NotifyKind.done), reason: 'the host was updated');
   });
 
   test('a host that turns the registration down says why', () async {

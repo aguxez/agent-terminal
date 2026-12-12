@@ -61,7 +61,7 @@ Finder _toggle(String label) => find.byWidgetPredicate(
 bool _on(WidgetTester tester, String label) =>
     tester.widget<Semantics>(_toggle(label)).properties.toggled ?? false;
 
-const _names = ['Approvals', 'Questions', 'Channel holds', 'Passwords and codes', 'Failed turns', 'Answer while locked'];
+const _names = ['Approvals', 'Questions', 'Channel holds', 'Passwords and codes', 'Failed turns', 'Finished goals', 'Answer while locked'];
 
 void _tallPhone(WidgetTester tester) {
   tester.view.physicalSize = const Size(412, 1400);
@@ -85,6 +85,7 @@ void main() {
     expect(find.text('You type it in the app.'), findsOneWidget);
     expect(find.text('Tasks an agent holds for you.'), findsOneWidget);
     expect(find.text('An agent or a goal failed.'), findsOneWidget);
+    expect(find.text('A goal its lead completed.'), findsOneWidget);
     expect(
       find.text('Passwords always open the app.'),
       findsOneWidget,
@@ -169,6 +170,17 @@ void main() {
     expect(after.notifyKinds, {NotifyKind.approvals, NotifyKind.secrets});
     expect(after.answerWhileLocked, isFalse);
     expect(after.dictation, before.dictation, reason: 'the other settings ride along unchanged');
+  });
+
+  test('a settings file from before Finished goals has it on, and keeps what was off', () {
+    final after = Settings.fromJson(const {'notify': ['approvals', 'questions', 'holds']});
+    expect(after.notifyKinds, {NotifyKind.approvals, NotifyKind.questions, NotifyKind.holds, NotifyKind.done});
+  });
+
+  test('Finished goals turned off stays off', () {
+    final off = Settings(notifyKinds: Settings.allNotifyKinds.difference({NotifyKind.done}));
+    final after = Settings.fromJson(jsonDecode(jsonEncode(off.toJson())) as Map<String, Object?>);
+    expect(after.notifyKinds, isNot(contains(NotifyKind.done)));
   });
 
   test('a settings file written before the section existed turns every kind on', () {

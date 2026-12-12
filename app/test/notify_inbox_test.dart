@@ -196,5 +196,12 @@ void main() {
       expect(poster.plans.single.title, '#30 failed');
       expect(poster.plans.single.channel.id, 'failed');
     });
+
+    test('a done goal posts under Finished goals', () async {
+      await inbox.apply(GoalDoneNote(host: 'devbox', session: 'pi', at: at, channel: 'nails', goal: '31', agent: null, place: 'nails › #31', result: null));
+      expect(poster.plans.single.title, '#31 done');
+      expect(poster.plans.single.body, 'nails › #31');
+      expect(poster.plans.single.channel.id, 'done');
+    });
   });
 }

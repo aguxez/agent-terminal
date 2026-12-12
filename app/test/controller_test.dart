@@ -507,7 +507,7 @@ void main() {
     final sent = gw.received.whereType<RegisterPushMsg>().last;
     expect(sent.push.token, 'fcm-1');
     expect(sent.push.platform, PushPlatform.android);
-    expect(sent.push.kinds, [NotifyKind.approvals, NotifyKind.questions, NotifyKind.secrets, NotifyKind.failed, NotifyKind.holds]);
+    expect(sent.push.kinds, NotifyKind.values);
     expect(base64Decode(sent.push.key), hasLength(32), reason: "the phone's own X25519 public half");
     await _close(controller, gw, native);
   });

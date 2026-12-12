@@ -89,7 +89,14 @@ final class PushRegistrar {
     }
     // A host that cannot send pushes will not start by trying again.
     if (state.push is PushUnsupported) return null;
-    return dueOffline(hostId: hostId, token: token, key: key, device: device, kinds: kinds, platform: platform);
+    return dueOffline(
+      hostId: hostId,
+      token: token,
+      key: key,
+      device: device,
+      kinds: state.goalDoneNotes ? kinds : kinds.difference(const {NotifyKind.done}),
+      platform: platform,
+    );
   }
 
   /// The `register_push` due for [hostId] over a link opened for it, or null
@@ -139,6 +146,21 @@ final class OfflineRegistration {
   final String? failure;
 }
 
+/// [message] as a host that knows no [NotifyKind.done] can read it.
+RegisterPushMsg _withoutDone(RegisterPushMsg message) {
+  final push = message.push;
+  return RegisterPushMsg(
+    request: message.request,
+    push: PushRegistration(
+      platform: push.platform,
+      token: push.token,
+      key: push.key,
+      device: push.device,
+      kinds: [for (final kind in push.kinds) if (kind != NotifyKind.done) kind],
+    ),
+  );
+}
+
 /// Opens [pairing]'s gateway, says Hello, registers, and hangs up.
 Future<OfflineRegistration> registerOffline({
   required SavedPairing pairing,
@@ -150,7 +172,7 @@ Future<OfflineRegistration> registerOffline({
     talk = await OneShot.open(pairing: pairing, native: native);
     final greeting = await talk.next();
     if (greeting is RefusedMsg) return OfflineRegistration.failed(greeting.reason);
-    talk.send(message);
+    talk.send(greeting is Welcome && greeting.goalDoneNotes ? message : _withoutDone(message));
     await talk.flush();
     while (true) {
       final msg = await talk.next();

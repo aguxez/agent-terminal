@@ -190,6 +190,9 @@ final class Settings {
         'last_session': lastSession,
         'switcher_active': switcherActive,
         'channel_reads': channelReads,
+        // What is off, so a kind this build does not know yet starts on; `notify`
+        // stays for an older build put back over this one.
+        'notify_off': [for (final kind in NotifyKind.values) if (!notifyKinds.contains(kind)) kind.name],
         'notify': [for (final kind in NotifyKind.values) if (notifyKinds.contains(kind)) kind.name],
         'answer_while_locked': answerWhileLocked,
         'goal_terms': {for (final MapEntry(:key, :value) in goalTerms.entries) key: value.toJson()},
@@ -224,7 +227,7 @@ final class Settings {
             },
           _ => const {},
         },
-        notifyKinds: _kindsOf(m['notify']),
+        notifyKinds: _kindsOf(m['notify_off'], m['notify']),
         answerWhileLocked: m['answer_while_locked'] != false,
         canvasTaught: m['canvas_taught'] == true,
         deskRail: DeskRailMode.values.firstWhere((r) => r.name == m['desk_rail'], orElse: () => DeskRailMode.auto),
@@ -239,13 +242,14 @@ final class Settings {
         },
       );
 
-  /// A settings file written before the section existed has no `notify` list,
-  /// and then every kind is on.
-  static Set<NotifyKind> _kindsOf(Object? raw) {
-    if (raw is! List<Object?>) return allNotifyKinds;
-    return {
-      for (final name in raw) ?NotifyKind.tryFromJson(name),
-    };
+  /// Files written before [NotifyKind.done] list what is on, under `notify`,
+  /// and cannot have chosen about it; ones from before the section have neither.
+  static Set<NotifyKind> _kindsOf(Object? off, Object? on) {
+    if (off is List<Object?>) {
+      return allNotifyKinds.difference({for (final name in off) ?NotifyKind.tryFromJson(name)});
+    }
+    if (on is! List<Object?>) return allNotifyKinds;
+    return {NotifyKind.done, for (final name in on) ?NotifyKind.tryFromJson(name)};
   }
 
   /// A map of string lists; anything else in it is dropped.

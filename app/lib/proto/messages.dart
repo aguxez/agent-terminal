@@ -3214,6 +3214,7 @@ sealed class ServerMsg {
           session: jsonStr(m, 'session'),
           mirrorArgv: jsonStrList(m, 'mirror_argv'),
           phoneSizing: m['phone_sizing'] == true,
+          goalDoneNotes: m['goal_done_notes'] == true,
           // Hosts without a workspace menu cannot start anything: no launchers.
           launchers: m['launchers'] == null
               ? const []
@@ -3384,6 +3385,7 @@ final class Welcome extends ServerMsg {
     required this.session,
     required this.mirrorArgv,
     this.phoneSizing = false,
+    this.goalDoneNotes = false,
     this.launchers = const [],
   });
 
@@ -3394,6 +3396,10 @@ final class Welcome extends ServerMsg {
   /// osewa session argv for a pane's raw view, with the literal `{pane}`.
   final List<String> mirrorArgv;
   final bool phoneSizing;
+
+  /// The host knows [NotifyKind.done]; one that does not refuses a whole
+  /// registration naming it.
+  final bool goalDoneNotes;
 
   /// The agents this host can start; empty when it has no workspace menu.
   final List<Launcher> launchers;
@@ -3406,6 +3412,7 @@ final class Welcome extends ServerMsg {
         'session': session,
         'mirror_argv': mirrorArgv,
         if (phoneSizing) 'phone_sizing': true,
+        if (goalDoneNotes) 'goal_done_notes': true,
         'launchers': launchers.map((l) => l.toJson()).toList(growable: false),
       };
 }
@@ -3997,7 +4004,10 @@ enum NotifyKind {
   failed,
 
   /// A task or goal an agent holds for you in a channel (goal #1488's redraw).
-  holds;
+  holds,
+
+  /// A goal its lead completed (goal #17042).
+  done;
 
   static NotifyKind fromJson(Object? v) =>
       tryFromJson(v) ?? (throw FormatException('unknown notify kind: $v'));
@@ -4207,6 +4217,16 @@ sealed class PushNote {
             agent: jsonOptStr(m, 'agent'),
             place: jsonStr(m, 'place'),
             reason: jsonOptStr(m, 'reason'),
+          ),
+        'goal_done' => GoalDoneNote(
+            host: jsonStr(m, 'host'),
+            session: jsonStr(m, 'session'),
+            at: jsonInt(m, 'at'),
+            channel: jsonStr(m, 'channel'),
+            goal: jsonStr(m, 'goal'),
+            agent: jsonOptStr(m, 'agent'),
+            place: jsonStr(m, 'place'),
+            result: jsonOptStr(m, 'result'),
           ),
         final note => throw FormatException('unknown push note: $note'),
       };
@@ -4429,6 +4449,46 @@ final class GoalFailedNote extends PushNote {
         'agent': ?agent,
         'place': place,
         'reason': reason,
+      };
+}
+
+/// A goal its lead completed, or that settled by itself; [result] is the
+/// board's, [agent] and [place] as [GoalFailedNote]'s.
+final class GoalDoneNote extends PushNote {
+  const GoalDoneNote({
+    required this.host,
+    required this.session,
+    required this.at,
+    required this.channel,
+    required this.goal,
+    required this.agent,
+    required this.place,
+    required this.result,
+  });
+
+  @override
+  final String host;
+  @override
+  final String session;
+  @override
+  final int at;
+  final String channel;
+  final String goal;
+  final String? agent;
+  final String place;
+  final String? result;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'note': 'goal_done',
+        'host': host,
+        'session': session,
+        'at': at,
+        'channel': channel,
+        'goal': goal,
+        'agent': ?agent,
+        'place': place,
+        'result': result,
       };
 }
 

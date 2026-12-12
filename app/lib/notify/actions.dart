@@ -17,6 +17,11 @@ final class NotifyChannel {
   final String description;
 }
 
+/// What Finished goals says, on its Android channel and its Settings row
+/// (Open Design CT; the copy is one place so it can change).
+const _doneName = 'Finished goals';
+const _doneHelp = 'A goal its lead completed.';
+
 const notifyChannels = <NotifyKind, NotifyChannel>{
   NotifyKind.approvals: NotifyChannel(
     'approvals',
@@ -43,6 +48,7 @@ const notifyChannels = <NotifyKind, NotifyChannel>{
     'Channel holds',
     'Reply or resume a task an agent holds for you.',
   ),
+  NotifyKind.done: NotifyChannel('done', _doneName, _doneHelp),
 };
 
 /// The one row Settings draws per kind (Open Design `app/settings.html`,
@@ -68,6 +74,7 @@ const notifyChannels = <NotifyKind, NotifyChannel>{
           name: notifyChannels[NotifyKind.holds]!.name,
           help: 'Tasks an agent holds for you.',
         ),
+      NotifyKind.done => (name: _doneName, help: _doneHelp),
     };
 
 /// The order Settings lists the kinds in (goal #1488's redraw): Channel holds
@@ -78,6 +85,7 @@ const settingsKindOrder = [
   NotifyKind.holds,
   NotifyKind.secrets,
   NotifyKind.failed,
+  NotifyKind.done,
 ];
 
 /// The summary's own id, clear of every pane id.
@@ -107,6 +115,7 @@ NotifyKind kindOf(PushNote note) => switch (note) {
       FailedNote() || GoalFailedNote() => NotifyKind.failed,
       ResolvedNote() => NotifyKind.questions,
       HeldNote() || HoldLiftedNote() => NotifyKind.holds,
+      GoalDoneNote() => NotifyKind.done,
     };
 
 /// What a hold's note stands for in the id space: one per task, apart from
@@ -117,6 +126,9 @@ String holdSubject(String channel, String task) => '$channel#$task';
 /// A goal that fails while on hold sends the lift and the failure, and push
 /// services deliver them in any order, so the lift must never clear the failure.
 String goalFailedSubject(String channel, String goal) => 'failed:$channel#$goal';
+
+/// What a done goal's note stands for, apart from its hold and its failure.
+String goalDoneSubject(String channel, String goal) => 'done:$channel#$goal';
 
 /// A stable, positive notification id from a pane, so the same agent replaces
 /// its own notification and nothing else. The host and session are in it
@@ -521,30 +533,63 @@ NotificationPlan planForHeld(HeldNote note, {required bool answerWhileLocked}) {
 }
 
 /// A goal that failed (R2): `#30 failed`, its lead and place, the board's reason.
-NotificationPlan planForGoalFailed(GoalFailedNote note) {
-  final title = '#${note.goal} failed';
-  final agent = note.agent;
-  final subtitle = agent == null ? note.place : '$agent · ${note.place}';
-  final reason = note.reason;
-  final body = reason == null || reason.isEmpty ? subtitle : '$subtitle\n$reason';
+NotificationPlan planForGoalFailed(GoalFailedNote note) => _planForGoal(
+      note,
+      kind: NotifyKind.failed,
+      subject: goalFailedSubject(note.channel, note.goal),
+      title: '#${note.goal} failed',
+      channel: note.channel,
+      goal: note.goal,
+      agent: note.agent,
+      place: note.place,
+      line: note.reason,
+    );
+
+/// A goal its lead completed (CT): `#31 done`, its lead and place, the result.
+NotificationPlan planForGoalDone(GoalDoneNote note) => _planForGoal(
+      note,
+      kind: NotifyKind.done,
+      subject: goalDoneSubject(note.channel, note.goal),
+      title: '#${note.goal} done',
+      channel: note.channel,
+      goal: note.goal,
+      agent: note.agent,
+      place: note.place,
+      line: note.result,
+    );
+
+/// A note about a whole goal: no buttons, no tile, and a tap opens the goal.
+NotificationPlan _planForGoal(
+  PushNote note, {
+  required NotifyKind kind,
+  required String subject,
+  required String title,
+  required String channel,
+  required String goal,
+  required String? agent,
+  required String place,
+  required String? line,
+}) {
+  final subtitle = agent == null ? place : '$agent · $place';
+  final body = line == null || line.isEmpty ? subtitle : '$subtitle\n$line';
   return NotificationPlan(
-    id: notificationIdFor(goalFailedSubject(note.channel, note.goal), host: note.host, session: note.session),
-    kind: NotifyKind.failed,
-    channel: notifyChannels[NotifyKind.failed]!,
+    id: notificationIdFor(subject, host: note.host, session: note.session),
+    kind: kind,
+    channel: notifyChannels[kind]!,
     title: title,
     subtitle: subtitle,
     body: body,
     bigText: body,
     payload: NotifyPayload(
-      pane: goalFailedSubject(note.channel, note.goal),
-      kind: NotifyKind.failed,
+      pane: subject,
+      kind: kind,
       title: title,
       agent: agent,
       host: note.host,
       session: note.session,
       subtitle: subtitle,
-      channel: note.channel,
-      task: note.goal,
+      channel: channel,
+      task: goal,
     ).encode(),
     actions: const [],
     groupKey: groupKeyFor(note.host, note.session),
@@ -557,6 +602,7 @@ NotificationPlan? planFor(PushNote note, {required bool answerWhileLocked}) => s
       FailedNote() => planForFailed(note),
       HeldNote() => planForHeld(note, answerWhileLocked: answerWhileLocked),
       GoalFailedNote() => planForGoalFailed(note),
+      GoalDoneNote() => planForGoalDone(note),
       ResolvedNote() || HoldLiftedNote() => null,
     };
 

@@ -107,7 +107,7 @@ final class NotifyInbox {
         final subject = holdSubject(note.channel, note.task);
         _held.remove(_Pane.of(note, subject));
         await poster.cancel(notificationIdFor(subject, host: note.host, session: note.session));
-      case GoalFailedNote():
+      case GoalFailedNote() || GoalDoneNote():
         await _post(note);
       case ResolvedNote():
         final key = _Pane.of(note, note.pane);

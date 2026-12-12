@@ -328,3 +328,9 @@ with `--dart-define` or `--dart-define-from-file`. Use
     `com.redil.mobile` (`com.redil.app` was taken on iOS). Left: the key on
     the host through the Ansible role `redil` once this merges, and a real
     delivery through Google (#1507). APNs after Android.
+- 2026-12-12: a finished goal notifies (goal #17042, Open Design CT),
+  amending "no finished": agents still don't. The settings file keeps what is
+  off (`notify_off`), so a new kind starts on.
+- 2026-12-12: Android's "Voice on" ongoing notification has no switch:
+  Android requires it for a foreground service, and turning voice off
+  removes it.

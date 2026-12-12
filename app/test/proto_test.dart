@@ -69,7 +69,7 @@ void main() {
     final notes = lines.where((l) => l['note'] is String && l['type'] == null).toList();
 
     test('every note is in the fixtures', () {
-      expect(notes.map((n) => n['note']).toSet(), {'asked', 'resolved', 'failed', 'held', 'hold_lifted', 'goal_failed'});
+      expect(notes.map((n) => n['note']).toSet(), {'asked', 'resolved', 'failed', 'held', 'hold_lifted', 'goal_failed', 'goal_done'});
     });
 
     for (final json in notes) {
@@ -95,7 +95,7 @@ void main() {
       expect(PairRequest.fromJson(json).toJson(), equals(json));
     });
 
-    for (final json in lines.where((l) => l.containsKey('result'))) {
+    for (final json in lines.where((l) => l.containsKey('result') && !l.containsKey('note'))) {
       test('PairResponse ${json['result']}', () {
         expect(PairResponse.fromJson(json).toJson(), equals(json));
       });

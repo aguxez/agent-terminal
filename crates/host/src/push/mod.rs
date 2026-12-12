@@ -144,7 +144,9 @@ pub fn note_pane(note: &PushNote) -> PaneId {
         PushNote::Held { channel, task, .. } | PushNote::HoldLifted { channel, task, .. } => {
             PaneId(format!("{}#{}", channel.0, task.0))
         }
-        PushNote::GoalFailed { channel, goal, .. } => PaneId(format!("{}#{}", channel.0, goal.0)),
+        PushNote::GoalFailed { channel, goal, .. } | PushNote::GoalDone { channel, goal, .. } => {
+            PaneId(format!("{}#{}", channel.0, goal.0))
+        }
     }
 }
 
@@ -163,6 +165,9 @@ pub fn collapse(note: &PushNote) -> String {
         }
         PushNote::GoalFailed { host, session, channel, goal, .. } => {
             format!("goal:{}:{}", scope(host, session), scope(&channel.0, &goal.0))
+        }
+        PushNote::GoalDone { host, session, channel, goal, .. } => {
+            format!("done:{}:{}", scope(host, session), scope(&channel.0, &goal.0))
         }
     }
 }

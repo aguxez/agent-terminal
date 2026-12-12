@@ -6,7 +6,8 @@
 //! notifies once; a phone only hears the kinds it switched on; nothing is
 //! ever sent for an agent that merely finished. A hold notifies once per task
 //! until it is lifted, and its lift reaches only the phones told; a failed goal
-//! notifies once, under Failed turns; a closed goal never does.
+//! notifies once, under Failed turns; a goal its lead completed notifies once
+//! per completion, under Finished goals; one the person closed never does.
 
 use std::collections::{HashMap, HashSet};
 
@@ -38,6 +39,11 @@ pub enum Event {
     /// A failed goal the host saw before any phone could have been told, so it
     /// is never announced later.
     GoalFailedBefore { channel: ChannelId, goal: TaskId },
+    /// A goal its lead (or itself) completed: `PushNote::GoalDone`. `finished`
+    /// is when, so a goal reopened and done again is a new one.
+    GoalDone { note: PushNote, finished: Option<i64> },
+    /// A done goal the host saw before any phone could have been told.
+    GoalDoneBefore { channel: ChannelId, goal: TaskId, finished: Option<i64> },
 }
 
 /// One note for one phone.
@@ -61,6 +67,8 @@ pub struct Notifier {
     held: HashMap<(ChannelId, TaskId), Vec<String>>,
     /// the failed goals already told (or seen before anyone could be)
     goals_failed: HashSet<(ChannelId, TaskId)>,
+    /// The completion each goal was last told or primed for.
+    goals_done: HashMap<(ChannelId, TaskId), Option<i64>>,
 }
 
 impl Notifier {
@@ -77,6 +85,11 @@ impl Notifier {
             Event::Held(note) => self.held(note, phones),
             Event::HoldLifted(note) => self.lifted(note, phones),
             Event::GoalFailed(note) => self.goal_failed(note, phones),
+            Event::GoalDone { note, finished } => self.goal_done(note, finished, phones),
+            Event::GoalDoneBefore { channel, goal, finished } => {
+                self.goals_done.insert((channel, goal), finished);
+                Vec::new()
+            }
             Event::GoalFailedBefore { channel, goal } => {
                 self.goals_failed.insert((channel, goal));
                 Vec::new()
@@ -128,6 +141,23 @@ impl Notifier {
             .iter()
             .filter(|phone| phone.kinds.contains(&NotifyKind::Failed))
             .map(|registration| Outgoing { registration: registration.clone(), note: note.clone(), kind: NotifyKind::Failed })
+            .collect()
+    }
+
+    /// Whether this completion of the goal was already told or primed.
+    pub fn knows_goal_done(&self, channel: &ChannelId, goal: &TaskId, finished: Option<i64>) -> bool {
+        self.goals_done.get(&(channel.clone(), goal.clone())) == Some(&finished)
+    }
+
+    fn goal_done(&mut self, note: PushNote, finished: Option<i64>, phones: &[PushRegistration]) -> Vec<Outgoing> {
+        let PushNote::GoalDone { channel, goal, .. } = &note else { return Vec::new() };
+        if self.goals_done.insert((channel.clone(), goal.clone()), finished) == Some(finished) {
+            return Vec::new();
+        }
+        phones
+            .iter()
+            .filter(|phone| phone.kinds.contains(&NotifyKind::Done))
+            .map(|registration| Outgoing { registration: registration.clone(), note: note.clone(), kind: NotifyKind::Done })
             .collect()
     }
 
@@ -282,6 +312,26 @@ mod tests {
         PushNote::GoalFailed { host: "devbox".into(), session: "pi".into(), at: 3, channel: ChannelId("nails".into()), goal: TaskId(goal.into()), agent: Some("hermes-3".into()), place: "nails › #30".into(), reason: Some("tests failed".into()) }
     }
 
+    fn goal_done(goal: &str, finished: i64) -> Event {
+        Event::GoalDone {
+            note: PushNote::GoalDone { host: "devbox".into(), session: "pi".into(), at: 3, channel: ChannelId("nails".into()), goal: TaskId(goal.into()), agent: None, place: "nails › #31".into(), result: Some("shipped".into()) },
+            finished: Some(finished),
+        }
+    }
+
+    #[test]
+    fn a_done_goal_is_told_once_per_completion_and_only_under_finished_goals() {
+        let phones = [phone("a", &[NotifyKind::Done]), phone("b", &[NotifyKind::Failed])];
+        let mut notifier = Notifier::default();
+        let out = notifier.decide(goal_done("31", 10), &phones);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].registration.key.as_str(), out[0].kind), ("a", NotifyKind::Done));
+        assert!(notifier.decide(goal_done("31", 10), &phones).is_empty(), "once");
+        assert_eq!(notifier.decide(goal_done("31", 20), &phones).len(), 1, "reopened and done again");
+        notifier.decide(Event::GoalDoneBefore { channel: ChannelId("nails".into()), goal: TaskId("32".into()), finished: Some(5) }, &phones);
+        assert!(notifier.decide(goal_done("32", 5), &phones).is_empty(), "done before the phones were told");
+    }
+
     #[test]
     fn every_kind_is_named_as_the_apps_android_channel_is() {
         // app/lib/notify/actions.dart `notifyChannels` ids; the match has no
@@ -292,8 +342,9 @@ mod tests {
             NotifyKind::Secrets => "secrets",
             NotifyKind::Failed => "failed",
             NotifyKind::Holds => "holds",
+            NotifyKind::Done => "done",
         };
-        for kind in [NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds] {
+        for kind in [NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds, NotifyKind::Done] {
             assert_eq!(kind.as_str(), channel(kind));
             assert_eq!(serde_json::to_value(kind).expect("json"), serde_json::json!(channel(kind)), "the wire name a registration carries");
         }

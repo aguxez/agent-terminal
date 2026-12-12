@@ -694,6 +694,7 @@ final class AppState {
     this.session = '',
     this.mirrorArgv = const [],
     this.phoneSizing = false,
+    this.goalDoneNotes = false,
     this.launchers = const [],
     this.commands = const {},
     this.starting,
@@ -760,6 +761,9 @@ final class AppState {
   final String session;
   final List<String> mirrorArgv;
   final bool phoneSizing;
+
+  /// The host's `welcome` said it sends a note when a goal is done.
+  final bool goalDoneNotes;
 
   /// The agents the host can start, as its `welcome` listed them.
   final List<Launcher> launchers;
@@ -921,6 +925,7 @@ final class AppState {
     String? session,
     List<String>? mirrorArgv,
     bool? phoneSizing,
+    bool? goalDoneNotes,
     List<Launcher>? launchers,
     Map<String, List<SlashCommand>>? commands,
     AgentStart? starting,
@@ -972,6 +977,7 @@ final class AppState {
         session: session ?? this.session,
         mirrorArgv: mirrorArgv ?? this.mirrorArgv,
         phoneSizing: phoneSizing ?? this.phoneSizing,
+        goalDoneNotes: goalDoneNotes ?? this.goalDoneNotes,
         launchers: launchers ?? this.launchers,
         commands: commands ?? this.commands,
         starting: clearStarting ? null : starting ?? this.starting,
@@ -1149,6 +1155,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         session: msg.session,
         mirrorArgv: msg.mirrorArgv,
         phoneSizing: msg.phoneSizing,
+        goalDoneNotes: msg.goalDoneNotes,
         launchers: msg.launchers,
         revision: 0,
         fleetKnown: false,

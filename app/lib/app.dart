@@ -323,8 +323,8 @@ class _RedilAppState extends State<RedilApp> with FrameSafeState<RedilApp> {
       _navigator.currentState?.popUntil((route) => route.isFirst);
       if (_settingsOpen) setState(() => _settingsOpen = false);
       switch (tapped.task) {
-        // A failed goal is no longer among the open ones; its note names it.
-        case final goal? when tapped.kind == NotifyKind.failed:
+        // A failed or done goal is no longer among the open ones; its note names it.
+        case final goal? when tapped.kind == NotifyKind.failed || tapped.kind == NotifyKind.done:
           _openGoal(workspace.id, goal);
         case final task?:
           _openQuestion(workspace, task);

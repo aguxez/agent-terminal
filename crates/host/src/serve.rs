@@ -12,7 +12,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use at_harness::{with_hints, Adapter, AnswerError, Failure, KeyAction, PaneView};
 use at_proto::{Canvas, 
     Author, TaskState, UPLOAD_CHUNK,
-    encode_line, AgentStatus, Answer, Busy, ChannelEntry, ChannelId, ClientMsg, Fleet, Harness, NotifyKind, Pane, PaneId,
+    encode_line, AgentStatus, Answer, Busy, ChannelEntry, ChannelId, ClientMsg, Fleet, GoalCloser, Harness, NotifyKind, Pane, PaneId,
     PaneKind, Processes, PushNote, Question, Revision, SentFile, ServerMsg, SlashCommand, Subagents, TaskId, Turn, WorkspaceId, PROTO_VERSION,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -2129,6 +2129,7 @@ impl Host {
             session: self.session.clone(),
             mirror_argv: self.mirror_argv.clone(),
             phone_sizing: self.runtime.phone_sizing(&self.session),
+            goal_done_notes: true,
             launchers: adapters::launchers(),
         }
     }
@@ -2954,29 +2955,35 @@ async fn pump_push(host: Arc<Host>) {
 }
 
 /// What the notifier last saw of the board: per channel, the tasks on hold,
-/// failed or unstarted with their state and claim count, and which of the
+/// failed or unstarted, the goals done, with their state and claim count, and which of the
 /// phones' switches it saw them for. Only a channel whose marks moved is read
 /// in full, since that read goes to the board.
 #[derive(Debug, Default)]
 struct BoardMarks {
     channels: BTreeMap<String, BTreeSet<(String, String, u64)>>,
-    audience: BTreeSet<(String, bool, bool)>,
+    audience: BTreeSet<(String, bool, bool, bool)>,
 }
 
 impl BoardMarks {
-    /// Take the phones as they are now. When one registered, or switched Holds
-    /// or Failed on, since the last look, everything is read again as if for
-    /// the first time: it hears of the holds still open, and the failed goals
-    /// it finds are old news, never announced. Nobody to tell (no phone, or
-    /// none wanting either kind) forgets what was seen for the same reason.
+    /// Take the phones as they are now. When one registered, or switched Holds,
+    /// Failed or Finished goals on, since the last look, everything is read
+    /// again as if for the first time: it hears of the holds still open, and
+    /// the failed and done goals it finds are old news, never announced. Nobody
+    /// to tell (no phone, or none wanting any of them) forgets what was seen
+    /// for the same reason.
     fn audience(&mut self, phones: &[at_proto::PushRegistration]) -> bool {
         let now: BTreeSet<_> = phones
             .iter()
-            .map(|phone| (phone.key.clone(), phone.kinds.contains(&NotifyKind::Holds), phone.kinds.contains(&NotifyKind::Failed)))
-            .filter(|(_, holds, failed)| *holds || *failed)
+            .map(|phone| {
+                let wants = |kind| phone.kinds.contains(&kind);
+                (phone.key.clone(), wants(NotifyKind::Holds), wants(NotifyKind::Failed), wants(NotifyKind::Done))
+            })
+            .filter(|(_, holds, failed, done)| *holds || *failed || *done)
             .collect();
-        let gained = now.iter().any(|(key, holds, failed)| {
-            !self.audience.iter().any(|(had, had_holds, had_failed)| had == key && (*had_holds || !holds) && (*had_failed || !failed))
+        let gained = now.iter().any(|(key, holds, failed, done)| {
+            !self.audience.iter().any(|(had, had_holds, had_failed, had_done)| {
+                had == key && (*had_holds || !holds) && (*had_failed || !failed) && (*had_done || !done)
+            })
         });
         if now.is_empty() || gained {
             self.channels.clear();
@@ -2992,7 +2999,8 @@ impl BoardMarks {
 /// ready), so it marks too. An open goal marks with its newest reply, whether
 /// that reply is labelled a read-back, and the root's agreement: a read-back
 /// and its Looks right are replies that change no task state, and the labels
-/// that make them so are put on after the post the board announces.
+/// that make them so are put on after the post the board announces. A done
+/// goal stays marked, so one created and finished between two looks is seen.
 fn board_marks(
     tasks: &[crate::board::client::TaskThread],
     parked: &BTreeSet<String>,
@@ -3008,8 +3016,10 @@ fn board_marks(
             }
             let state = if parked.contains(id) { "parked" } else { task.state.as_str() };
             let held = matches!(task.state.as_str(), "blocked" | "failed");
-            let open_goal = crate::board::goals::is_goal(&thread.message) && !crate::board::channels::finished(&task.state);
-            match (held, open_goal) {
+            let goal = crate::board::goals::is_goal(&thread.message);
+            let open_goal = goal && !crate::board::channels::finished(&task.state);
+            let done_goal = goal && task.state == "completed";
+            match (held || done_goal, open_goal) {
                 (_, true) => {
                     let last = thread.last.as_ref();
                     let word = |labels: Option<&BTreeMap<String, String>>, key: &str| labels.and_then(|labels| labels.get(key)).cloned().unwrap_or_default();
@@ -3024,13 +3034,23 @@ fn board_marks(
         .collect()
 }
 
-/// A channel's holds and failed goals, as its log says them.
+/// A channel's holds and failed and done goals, as its log says them.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct BoardNeeds {
     /// (task, goal, who holds it, the question)
     holds: Vec<(TaskId, bool, Author, String)>,
     /// (goal, its lead, the board's reason)
     failed_goals: Vec<(TaskId, Option<Author>, Option<String>)>,
+    done_goals: Vec<DoneGoal>,
+}
+
+/// A goal its lead, or itself, completed.
+#[derive(Debug, PartialEq, Eq)]
+struct DoneGoal {
+    goal: TaskId,
+    lead: Option<Author>,
+    result: Option<String>,
+    finished: Option<i64>,
 }
 
 fn board_needs(entries: &[ChannelEntry]) -> BoardNeeds {
@@ -3053,6 +3073,11 @@ fn board_needs(entries: &[ChannelEntry]) -> BoardNeeds {
                     needs.holds.push((goal.id.clone(), true, hold.by.clone(), hold.text.clone()));
                 }
                 (TaskState::Failed, _) => needs.failed_goals.push((goal.id.clone(), goal.lead.clone(), goal.result.clone())),
+                // The person's own close reads canceled, and their own complete
+                // names no closer: neither is news to them.
+                (TaskState::Done, _) if matches!(goal.closed, Some(GoalCloser::Lead { .. } | GoalCloser::Itself { .. })) => {
+                    needs.done_goals.push(DoneGoal { goal: goal.id.clone(), lead: goal.lead.clone(), result: goal.result.clone(), finished: goal.finished_at });
+                }
                 _ => {
                     if let Some((by, text)) = readback_waiting(goal, entries) {
                         needs.holds.push((goal.id.clone(), true, by, text));
@@ -3099,8 +3124,9 @@ async fn agree(board: &client::Client, reply: &str, goal: &str, readback: &str) 
 
 /// What one channel's needs tell the notifier, in the order they are decided:
 /// each hold, the lift of every hold told about that is gone, then each failed
-/// goal not told before. `first` is a channel the notifier has not looked at
-/// since a phone started to listen: its failed goals are old and only primed.
+/// and done goal not told before. `first` is a channel the notifier has not
+/// looked at since a phone started to listen: those goals are old and only
+/// primed.
 fn board_events(place: (&str, &str), channel: &ChannelId, label: &str, first: bool, needs: BoardNeeds, names: &push::Names, notifier: &Notifier) -> Vec<Event> {
     let (host_name, session) = place;
     let mut events = Vec::new();
@@ -3147,11 +3173,7 @@ fn board_events(place: (&str, &str), channel: &ChannelId, label: &str, first: bo
             events.push(Event::GoalFailedBefore { channel: channel.clone(), goal });
             continue;
         }
-        let agent = match lead {
-            Some(Author::Agent { profile, .. }) => Some(profile),
-            Some(Author::Someone { handle }) => Some(handle),
-            Some(Author::You) | None => None,
-        };
+        let agent = lead_name(lead);
         events.push(Event::GoalFailed(PushNote::GoalFailed {
             host: host_name.to_owned(),
             session: session.to_owned(),
@@ -3163,13 +3185,43 @@ fn board_events(place: (&str, &str), channel: &ChannelId, label: &str, first: bo
             reason,
         }));
     }
+    for DoneGoal { goal, lead, result, finished } in needs.done_goals {
+        if notifier.knows_goal_done(channel, &goal, finished) {
+            continue;
+        }
+        if first {
+            events.push(Event::GoalDoneBefore { channel: channel.clone(), goal, finished });
+            continue;
+        }
+        events.push(Event::GoalDone {
+            note: PushNote::GoalDone {
+                host: host_name.to_owned(),
+                session: session.to_owned(),
+                at: push::now(),
+                channel: channel.clone(),
+                place: format!("{label} › #{}", goal.0),
+                goal,
+                agent: lead_name(lead),
+                result,
+            },
+            finished,
+        });
+    }
     events
+}
+
+fn lead_name(lead: Option<Author>) -> Option<String> {
+    match lead {
+        Some(Author::Agent { profile, .. }) => Some(profile),
+        Some(Author::Someone { handle }) => Some(handle),
+        Some(Author::You) | None => None,
+    }
 }
 
 /// Tell the phones about channel holds and failed goals (goal #1488's
 /// redraw): every hold notifies until it is lifted, a lifted one clears, and
-/// a goal that fails notifies once. A channel seen for the first time primes
-/// its failed goals, so an old failure is never announced.
+/// a goal that fails or is done notifies once. A channel seen for the first
+/// time primes those goals, so an old one is never announced.
 async fn tell_board(host: &Host, notifier: &mut Notifier, marks: &mut BoardMarks) {
     if host.board.is_none() {
         return;
@@ -4688,7 +4740,8 @@ mod tests {
                 (TaskId("23".into()), true, agent.clone(), "ship it?".into()),
             ]
         );
-        assert_eq!(needs.failed_goals, vec![(TaskId("30".into()), None, Some("tests failed".into()))], "a failed task is not a failed goal, and a closed goal never notifies");
+        assert_eq!(needs.failed_goals, vec![(TaskId("30".into()), None, Some("tests failed".into()))], "a failed task is not a failed goal");
+        assert!(needs.done_goals.is_empty(), "a done goal with no closer (the person's own complete) never notifies");
 
         let asking = |parked: bool| {
             let mut entries = entries.to_vec();
@@ -4767,7 +4820,8 @@ mod tests {
         let before = board_marks(&[goal("claimed", None)], &none, &BTreeMap::new());
         assert_eq!(before.len(), 1);
         assert_ne!(before, board_marks(&[goal("claimed", Some("41"))], &none, &BTreeMap::new()), "a read-back is a reply");
-        assert!(board_marks(&[goal("completed", Some("41"))], &none, &BTreeMap::new()).is_empty(), "a finished goal waits on nobody");
+        let done = board_marks(&[goal("completed", Some("41"))], &none, &BTreeMap::new());
+        assert_eq!(done, board_marks(&[goal("completed", Some("42"))], &none, &BTreeMap::new()), "a finished goal's replies wait on nobody");
     }
 
     #[test]
@@ -4939,7 +4993,32 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_goal_or_one_whose_lead_did_not_start_notifies_once_and_a_done_goal_never() {
+    fn a_done_goal_notifies_once_under_finished_goals_unless_the_person_closed_it() {
+        use board_scenes::*;
+        let phones = [registration(1, &[NotifyKind::Done]), registration(2, &[NotifyKind::Failed])];
+        let mut notifier = Notifier::default();
+        let done = |id: &str, closed, finished| {
+            let mut goal = goal(id, TaskState::Done, None, Some("shipped"));
+            goal.closed = closed;
+            goal.finished_at = Some(finished);
+            ChannelEntry::Goal(goal)
+        };
+        let lead = || Some(GoalCloser::Lead { name: "hermes 03".into() });
+        let old = [done("30", lead(), 1)];
+        assert!(look(&mut notifier, &phones, true, &old).is_empty(), "done before the phones were told");
+        assert!(look(&mut notifier, &phones, false, &old).is_empty());
+        let fresh = [old[0].clone(), done("31", lead(), 2), done("32", Some(GoalCloser::Itself { commit: "0d41b2e".into() }), 3), done("33", Some(GoalCloser::You), 4), done("34", None, 5)];
+        let out = look(&mut notifier, &phones, false, &fresh);
+        assert_eq!(who(&out), [(1, NotifyKind::Done), (1, NotifyKind::Done)], "created and finished between two looks, and only the lead's or its own");
+        assert!(matches!(&out[0].note, PushNote::GoalDone { goal, result: Some(result), .. } if goal.0 == "31" && result == "shipped"));
+        assert!(look(&mut notifier, &phones, false, &fresh).is_empty(), "once");
+        look(&mut notifier, &phones, false, &[ChannelEntry::Goal(goal("31", TaskState::Working, None, None))]);
+        let out = look(&mut notifier, &phones, false, &[done("31", lead(), 9)]);
+        assert_eq!(who(&out), [(1, NotifyKind::Done)], "reopened and done again");
+    }
+
+    #[test]
+    fn a_failed_goal_or_one_whose_lead_did_not_start_notifies_once() {
         use board_scenes::*;
         let phones = [registration(1, &[NotifyKind::Failed])];
         let mut notifier = Notifier::default();
@@ -4957,10 +5036,6 @@ mod tests {
         assert_eq!(who(&out), [(1, NotifyKind::Failed)]);
         assert!(matches!(&out[0].note, PushNote::GoalFailed { goal, reason: Some(reason), .. } if goal.0 == "33" && reason.contains("didn't start")));
         assert!(look(&mut notifier, &phones, false, &fresh).is_empty(), "once");
-        let finishing = [ChannelEntry::Goal(goal("34", TaskState::Working, None, None))];
-        look(&mut notifier, &phones, false, &finishing);
-        let done = [ChannelEntry::Goal(goal("34", TaskState::Done, None, Some("shipped")))];
-        assert!(look(&mut notifier, &phones, false, &done).is_empty(), "a goal that completes never notifies");
     }
 
     #[test]
@@ -5008,8 +5083,22 @@ mod tests {
         assert!(marks.audience(&[on(2, &[NotifyKind::Failed, NotifyKind::Holds])]));
         assert!(marks.channels.is_empty(), "a switch turned on is a gain");
         marks.channels.insert("nails".into(), BTreeSet::new());
+        assert!(marks.audience(&[on(2, &[NotifyKind::Failed, NotifyKind::Holds, NotifyKind::Done])]));
+        assert!(marks.channels.is_empty(), "Finished goals switched on is a gain");
+        assert!(marks.audience(&[on(3, &[NotifyKind::Done])]), "Finished goals alone is someone to tell");
+        marks.channels.insert("nails".into(), BTreeSet::new());
         assert!(!marks.audience(&[]));
         assert!(marks.channels.is_empty(), "failures while nobody listened are old when someone does");
+    }
+
+    #[test]
+    fn a_done_goal_stays_marked_and_a_done_task_does_not() {
+        let thread = |id: &str, goal: bool| -> crate::board::client::TaskThread {
+            let labels = if goal { serde_json::json!({ "goal": id }) } else { serde_json::json!({}) };
+            serde_json::from_value(serde_json::json!({ "message": { "id": id, "labels": labels, "task": { "state": "completed", "epoch": 2 } } })).expect("a task thread")
+        };
+        let marks = board_marks(&[thread("40", true), thread("41", false)], &BTreeSet::new(), &BTreeMap::new());
+        assert_eq!(marks, BTreeSet::from([("40".to_owned(), "completed".to_owned(), 2)]));
     }
 
     #[test]

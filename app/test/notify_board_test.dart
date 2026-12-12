@@ -43,6 +43,17 @@ GoalFailedNote _goalFailed({String host = 'devbox', String channel = 'nails', St
       reason: 'tests failed',
     );
 
+GoalDoneNote _goalDone({String channel = 'nails', String goal = '31'}) => GoalDoneNote(
+      host: 'devbox',
+      session: 'pi',
+      at: 4,
+      channel: channel,
+      goal: goal,
+      agent: 'claude-4',
+      place: '$channel › #$goal',
+      result: 'merged: a note when a goal is done.',
+    );
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const plugin = MethodChannel('dexterous.com/flutter/local_notifications');
@@ -79,6 +90,7 @@ void main() {
         NotifyKind.secrets: 'secrets',
         NotifyKind.failed: 'failed',
         NotifyKind.holds: 'holds',
+        NotifyKind.done: 'done',
       };
       expect(wire.keys.toSet(), NotifyKind.values.toSet());
       for (final kind in NotifyKind.values) {
@@ -167,6 +179,22 @@ void main() {
       final failed = poster.plans.last;
       expect(poster.cancelled, isNot(contains(failed.id)), reason: 'the lift clears the hold, not the failure');
       expect(poster.cancelled, [poster.plans.first.id]);
+    });
+
+    test('a done goal reads as the design draws it, under its own kind and id', () {
+      final plan = planFor(_goalDone(), answerWhileLocked: true)!;
+      expect((plan.title, plan.body), ('#31 done', 'claude-4 · nails › #31\nmerged: a note when a goal is done.'));
+      expect((plan.kind, plan.channel.id), (NotifyKind.done, 'done'));
+      expect(plan.actions, isEmpty);
+      expect(plan.tile, isNull);
+      final ids = {
+        plan.id,
+        planFor(_goalFailed(goal: '31'), answerWhileLocked: true)!.id,
+        planFor(_held(task: '31'), answerWhileLocked: true)!.id,
+      };
+      expect(ids, hasLength(3));
+      final tapped = NotifyPayload.tryDecode(plan.payload)!;
+      expect((tapped.kind, tapped.channel, tapped.task), (NotifyKind.done, 'nails', '31'));
     });
 
     test('a tap on a hold or a failed goal opens that channel at that task', () async {

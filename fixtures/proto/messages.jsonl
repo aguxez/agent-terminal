@@ -1,4 +1,4 @@
-{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["/home/u/.local/bin/redil","mirror","{pane}"],"launchers":[{"kind":"hermes","args":["--tui"]}]}
+{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["/home/u/.local/bin/redil","mirror","{pane}"],"goal_done_notes":true,"launchers":[{"kind":"hermes","args":["--tui"]}]}
 {"type":"fleet","revision":3,"workspaces":[{"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"path":"/home/u/src/datfit","panes":[{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"blocked","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false,"subagents":2},{"id":"w1:p2","tab":1,"kind":{"kind":"agent","harness":{"name":"claude"},"status":"working","completion_seq":0,"state_change_seq":2},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},{"id":"w1:p3","tab":1,"kind":{"kind":"shell"},"title":"Fix the build","size":null,"seen":false},{"id":"w1:p4","tab":1,"kind":{"kind":"agent","harness":{"name":"codex"},"status":"idle","completion_seq":3,"state_change_seq":5},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},{"id":"w1:p5","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"opencode"},"status":"idle","completion_seq":0,"state_change_seq":1},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},{"id":"w1:p6","tab":1,"kind":{"kind":"agent","harness":{"name":"agy"},"status":"idle","completion_seq":0,"state_change_seq":1},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}]}]}
 {"type":"changed","revision":4,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"done","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}}
 {"type":"gone","revision":5,"pane":"w1:p3"}
@@ -104,7 +104,7 @@
 {"type":"set_channel_settings","request":30,"channel":"nails","role":"workers","choice":{"harness":"codex"}}
 {"type":"set_channel_settings","request":28,"channel":"nails","role":"workers"}
 {"type":"read_models","harness":"hermes"}
-{"type":"register_push","request":14,"push":{"platform":"android","token":"fcm-token","key":"AAAA","device":"BBBB","kinds":["approvals","questions","secrets","failed","holds"]}}
+{"type":"register_push","request":14,"push":{"platform":"android","token":"fcm-token","key":"AAAA","device":"BBBB","kinds":["approvals","questions","secrets","failed","holds","done"]}}
 {"type":"unregister_push","request":15,"key":"AAAA"}
 {"type":"register_push","request":16,"push":{"platform":"desktop","token":"link","key":"AAAA","device":"BBBB","kinds":["approvals"]}}
 {"type":"goal_act","request":41,"channel":"nails","goal":"21","act":"nudge"}
@@ -131,4 +131,5 @@
 {"note":"held","host":"devbox","session":"pi","at":1795340004,"channel":"nails","task":"23","goal":true,"harness":{"name":"claude"},"agent":"claude-2","place":"nails › #23","text":"ship it?"}
 {"note":"hold_lifted","host":"devbox","session":"pi","at":1795340005,"channel":"nails","task":"6"}
 {"note":"goal_failed","host":"devbox","session":"pi","at":1795340006,"channel":"nails","goal":"30","agent":"hermes-3","place":"nails › #30","reason":"tests failed: 3 of 41"}
+{"note":"goal_done","host":"devbox","session":"pi","at":1795340007,"channel":"nails","goal":"31","agent":"claude-4","place":"nails › #31","result":"merged: a note when a goal is done, with its own switch."}
 {"v":1,"epk":"AAAA","nonce":"AAAA","ct":"AAAA"}

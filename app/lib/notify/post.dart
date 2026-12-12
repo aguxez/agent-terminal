@@ -56,7 +56,7 @@ abstract interface class NotificationPoster {
 NotificationVisibility visibilityFor(NotifyKind kind) => switch (kind) {
       NotifyKind.secrets => NotificationVisibility.secret,
       NotifyKind.approvals => NotificationVisibility.private,
-      NotifyKind.questions || NotifyKind.failed || NotifyKind.holds => NotificationVisibility.public,
+      NotifyKind.questions || NotifyKind.failed || NotifyKind.holds || NotifyKind.done => NotificationVisibility.public,
     };
 
 /// The Android small icon shipped as `res/drawable/ic_notify.xml`.

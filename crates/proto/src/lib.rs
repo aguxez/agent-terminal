@@ -1117,7 +1117,8 @@ pub struct Busy {
 }
 
 /// What may reach a phone while the app is closed (decision AL), one switch
-/// each per phone. Finished agents never notify, so there is no kind for them.
+/// each per phone. Finished agents never notify, so there is no kind for them; a finished
+/// goal does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyKind {
@@ -1132,6 +1133,8 @@ pub enum NotifyKind {
     /// A task or goal an agent put on hold for the person (Open Design AL's redraw,
     /// goal #1488): Reply or Resume from the shade.
     Holds,
+    /// A goal its lead completed (goal #17042).
+    Done,
 }
 
 impl NotifyKind {
@@ -1144,6 +1147,7 @@ impl NotifyKind {
             NotifyKind::Secrets => "secrets",
             NotifyKind::Failed => "failed",
             NotifyKind::Holds => "holds",
+            NotifyKind::Done => "done",
         }
     }
 }
@@ -1225,6 +1229,19 @@ pub enum PushNote {
         agent: Option<String>,
         place: String,
         reason: Option<String>,
+    },
+    /// A goal its lead completed, or that settled by itself; `result` is the
+    /// board's. `agent` and `place` as `GoalFailed`'s.
+    GoalDone {
+        host: String,
+        session: String,
+        at: u64,
+        channel: ChannelId,
+        goal: TaskId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        place: String,
+        result: Option<String>,
     },
 }
 
@@ -1449,6 +1466,10 @@ pub enum ServerMsg {
         mirror_argv: Vec<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         phone_sizing: bool,
+        /// The host knows `NotifyKind::Done`; one that does not refuses a
+        /// whole `RegisterPush` naming it, so the phone leaves it out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        goal_done_notes: bool,
         #[serde(default)]
         launchers: Vec<Launcher>,
     },
@@ -1827,6 +1848,7 @@ mod tests {
             },
             PushNote::HoldLifted { host: "devbox".into(), session: "pi".into(), at: 1_795_340_004, channel: ChannelId("nails".into()), task: TaskId("6".into()) },
             PushNote::GoalFailed { host: "devbox".into(), session: "pi".into(), at: 1_795_340_005, channel: ChannelId("nails".into()), goal: TaskId("30".into()), agent: Some("hermes-3".into()), place: "nails › #30".into(), reason: Some("tests failed".into()) },
+            PushNote::GoalDone { host: "devbox".into(), session: "pi".into(), at: 1_795_340_006, channel: ChannelId("nails".into()), goal: TaskId("31".into()), agent: None, place: "nails › #31".into(), result: Some("shipped".into()) },
         ];
         for n in notes {
             assert_eq!(serde_json::from_str::<PushNote>(&serde_json::to_string(&n).expect("encode")).expect("decode"), n);
@@ -1872,7 +1894,7 @@ mod tests {
 
     #[test]
     fn every_notify_kind_reads_as_its_wire_word() {
-        for kind in [NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds] {
+        for kind in [NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds, NotifyKind::Done] {
             assert_eq!(serde_json::to_value(kind).expect("encode"), serde_json::json!(kind.as_str()), "{kind:?}");
         }
     }
