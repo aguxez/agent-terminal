@@ -13,11 +13,12 @@
 //!   typed onto an agent in the middle of a turn or onto an open question;
 //! - a profile is told about one thread once per idle stretch, so a worker that
 //!   ignores its ring is not nagged every tick, and a worker that worked and
-//!   came back idle can be told again;
+//!   came back idle can be told again, even when its turn was too short to be
+//!   seen working;
 //! - a ring that could not be sent waited for the profile, so it is typed when
 //!   that profile is next idle.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::board::direct;
 use crate::runtime::Status;
@@ -321,13 +322,14 @@ enum To {
 
 #[derive(Debug, Default)]
 pub struct Doorbell {
-    /// Threads each profile has been told about since it was last busy.
-    rung: BTreeSet<(String, String)>,
+    /// Threads each profile has been told about, with the idle episode
+    /// ([`Terminal::since`]) it was told in: the ring counts for that one only.
+    rung: BTreeMap<(String, String), u64>,
     /// Notes no terminal could take yet.
     waiting: Vec<(Note, To)>,
     /// Profiles a join bound but has not yet told their board profile, with
     /// the sentence that does it. The first ring carries it.
-    introductions: std::collections::BTreeMap<String, String>,
+    introductions: BTreeMap<String, String>,
     /// Whether driver workers are on: the host hands a driver its tasks over
     /// its socket, so its terminal is never typed into.
     drivers: bool,
@@ -433,9 +435,11 @@ impl Doorbell {
     /// waited for it. One ring per terminal per pass, so a second note goes out
     /// on the next pass rather than on top of the first line.
     pub fn observe(&mut self, terminals: &[Terminal]) -> Vec<Ring> {
-        for terminal in terminals.iter().filter(|terminal| busy(terminal.status)) {
-            self.rung.retain(|(profile, _)| profile != &terminal.profile);
-        }
+        // A turn shorter than the tick is never seen working, only as a new
+        // episode.
+        self.rung.retain(|(profile, _), since| {
+            terminals.iter().any(|terminal| &terminal.profile == profile && terminal.since == *since && !busy(terminal.status))
+        });
         let mut picks: Vec<(usize, Note, Terminal)> = Vec::new();
         let mut taken: BTreeSet<&str> = BTreeSet::new();
         for (index, (note, to)) in self.waiting.iter().enumerate() {
@@ -516,7 +520,7 @@ impl Doorbell {
     /// told about the task again in the same idle stretch, since it was blocked
     /// rather than working when it last heard.
     pub fn readmit(&mut self, thread: &str) {
-        self.rung.retain(|(_, rung)| rung != thread);
+        self.rung.retain(|(_, rung), _| rung != thread);
     }
 
     /// The tasks waiting for anyone in their channel, in the order they came:
@@ -537,10 +541,11 @@ impl Doorbell {
         self.waiting.retain(|(note, to)| !(matches!(to, To::Channel(_)) && ids.contains(note.thread())));
     }
 
-    /// The profiles rung this idle stretch, or with a note held for them: a
-    /// line is on its way to them, so they are not done.
+    /// The profiles rung in the idle episode they were last observed in, or with
+    /// a note held for them: a line is on its way to them, so they are not
+    /// done.
     pub fn owed(&self) -> BTreeSet<String> {
-        let rung = self.rung.iter().map(|(profile, _)| profile.clone());
+        let rung = self.rung.keys().map(|(profile, _)| profile.clone());
         let held = self.waiting.iter().filter_map(|(_, to)| match to {
             To::Profile(profile) => Some(profile.clone()),
             To::Channel(_) | To::Lead { .. } => None,
@@ -553,9 +558,11 @@ impl Doorbell {
     }
 
     fn ring(&mut self, note: Note, terminal: &Terminal) -> Option<Ring> {
-        if !self.rung.insert((terminal.profile.clone(), note.thread().to_owned())) {
+        let key = (terminal.profile.clone(), note.thread().to_owned());
+        if self.rung.get(&key) == Some(&terminal.since) {
             return None;
         }
+        self.rung.insert(key, terminal.since);
         let introduction = self.introductions.remove(&terminal.profile);
         let lead_skill = self.skill_for(terminal, crate::skills::LEAD);
         let worker_skill = self.skill_for(terminal, crate::skills::WORKER);
@@ -657,6 +664,24 @@ mod tests {
             channel: "redil".into(),
             actor: format!("local:user:ada+{profile}"),
         }
+    }
+
+    #[test]
+    fn a_ring_is_owed_only_in_the_idle_episode_it_was_made_in() {
+        let lead = terminal("t1", "claude", Status::Idle, 1);
+        let mut bell = Doorbell::new();
+        assert!(bell.note(ready("2", None), std::slice::from_ref(&lead)).is_some());
+        bell.observe(std::slice::from_ref(&lead));
+        assert_eq!(bell.owed(), ["claude".to_owned()].into_iter().collect(), "the same stretch");
+        assert_eq!(bell.note(ready("2", None), std::slice::from_ref(&lead)), None, "told once");
+
+        let later = terminal("t1", "claude", Status::Idle, 2);
+        bell.observe(std::slice::from_ref(&later));
+        assert!(bell.owed().is_empty(), "it took a turn that was never seen working");
+        assert!(bell.note(ready("2", None), std::slice::from_ref(&later)).is_some(), "and can be told again");
+
+        bell.observe(&[]);
+        assert!(bell.owed().is_empty(), "a terminal that is gone is owed nothing");
     }
 
     #[test]

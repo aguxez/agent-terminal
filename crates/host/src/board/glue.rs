@@ -3624,6 +3624,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_finished_goals_lead_is_closed_after_a_rung_turn_nobody_saw() {
+        let dir = std::env::temp_dir().join(format!("at-board-unseen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        checkout(&dir);
+        let (url, _) = recording_board(with_goal_reads()).await;
+        let directory = channels::Shared::new();
+        directory.put("redil", vec![goal_thread("40", "completed")]);
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory);
+        let mut lead = goal_terminals().remove(1);
+        lead.pane = "w1:p1".into();
+        lead.cwd = Some(dir.to_string_lossy().into_owned());
+        let mut bell = Doorbell::new();
+        let done = Note::done("41", "redil", "claude-24", Some("40"));
+        assert!(bell.note(done, std::slice::from_ref(&lead)).is_some());
+
+        lead.since = 2;
+        let (host, runtime) = goal_host(&url, &[]).await;
+        runtime.set_agent(agent_on("w1:p1", Status::Idle, 2));
+        bell.observe(std::slice::from_ref(&lead));
+        glue.end_goals(&host, &[lead], &bell.owed()).await;
+        assert!(runtime.calls().iter().any(|call| matches!(call, Call::ClosePane(pane) if pane == "w1:p1")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_new_leads_first_ring_waits_for_a_pass_that_sees_the_lead() {
         let (url, _) = recording_board(with_goal_reads()).await;
         let (host, _) = goal_host(&url, &[]).await;
