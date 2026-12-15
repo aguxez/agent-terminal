@@ -51,6 +51,17 @@ pub fn args(model: &Model) -> Vec<String> {
     args
 }
 
+/// `<provider>:<id>`, as `hermes acp` lists its models: a bare id stays on the
+/// session's current provider. An id may hold colons of its own (`qwen:7b`).
+pub fn acp_id(model: &Model) -> String {
+    match &model.provider {
+        Some(provider) if !model.id.strip_prefix(provider.as_str()).is_some_and(|rest| rest.starts_with(':')) => {
+            format!("{provider}:{}", model.id)
+        }
+        _ => model.id.clone(),
+    }
+}
+
 pub fn efforts() -> Efforts {
     Efforts::fixed(&EFFORTS)
 }
@@ -117,6 +128,14 @@ mod tests {
     fn a_model_starts_hermes_with_its_provider() {
         assert_eq!(args(&model("anthropic", "claude-opus-5-5")), ["--provider", "anthropic", "-m", "claude-opus-5-5"]);
         assert_eq!(args(&Model { provider: None, id: "claude-opus-5-5".into() }), ["-m", "claude-opus-5-5"]);
+    }
+
+    #[test]
+    fn hermes_acp_names_a_model_with_its_provider() {
+        assert_eq!(acp_id(&model("opencode-go", "deepseek-v4.1-flash")), "opencode-go:deepseek-v4.1-flash");
+        assert_eq!(acp_id(&model("opencode-go", "opencode-go:glm-5.3")), "opencode-go:glm-5.3");
+        assert_eq!(acp_id(&model("ollama", "qwen:7b")), "ollama:qwen:7b");
+        assert_eq!(acp_id(&Model { provider: None, id: "claude-opus-5-5".into() }), "claude-opus-5-5");
     }
 
     #[test]

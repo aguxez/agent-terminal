@@ -373,12 +373,13 @@ impl Drivers {
     async fn start_unguarded(&self, host: &Host, start: &workers::Start, tree: &worktree::Made, launch: Option<hc::DriverLaunch>) -> Result<String> {
         let profile = tree.profile.as_str();
         let socket = socket_for(&self.shared.dir, profile);
-        let model = start.model.as_ref().map(|model| model.id.as_str());
+        let adapter = crate::adapters::by_agent(&start.kind);
+        let model = start.model.as_ref().map(|model| adapter.map_or_else(|| model.id.clone(), |adapter| adapter.driver_model(model)));
         let launch = launch.map(|mut launch| {
             launch.env.push((at_harness::guard::ENV_TASK_FILE.to_owned(), task_file_for(&socket).to_string_lossy().into_owned()));
             launch
         });
-        let argv = hc::governed_driver_argv(&self.shared.exe, &start.kind, &socket, &tree.path, model, self.shared.hermes_home.as_ref(), launch.as_ref());
+        let argv = hc::governed_driver_argv(&self.shared.exe, &start.kind, &socket, &tree.path, model.as_deref(), self.shared.hermes_home.as_ref(), launch.as_ref());
         let socket_label = socket.to_string_lossy().into_owned();
         let mut labels = vec![
             (hc::AGENT_LABEL, start.kind.as_str()),

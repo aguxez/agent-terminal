@@ -103,6 +103,7 @@ async fn connect(
             reader,
             writer,
         )),
+        Some(FromDriver::Exited { reason }) => bail!("the driver exited before Ready: {reason}"),
         Some(other) => bail!("driver at {} said {other:?} before Ready", path.display()),
         None => bail!("driver at {} closed before Ready", path.display()),
     }
@@ -149,6 +150,33 @@ mod tests {
         assert_eq!(ready.session, "s1");
         assert_eq!(ready.open, None);
         driver.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_cannot_start_says_why() {
+        let dir = scratch("why");
+        let socket = dir.join("w.sock");
+        let options = AgentOptions {
+            harness: Harness::Hermes,
+            socket: socket.clone(),
+            cwd: dir.clone(),
+            model: Some("nobody:nothing".into()),
+            resume: None,
+            command: vec![
+                "python3".into(),
+                "-I".into(),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_acp.py").into(),
+            ],
+            harness_args: Vec::new(),
+            task_file: None,
+            access: None,
+            read_only: false,
+        };
+        let driver = tokio::spawn(run(options));
+        let Err(error) = connect_ready(&socket, Duration::from_secs(10)).await else { panic!("it came up") };
+        assert!(format!("{error:#}").contains("takes no model over ACP"), "{error:#}");
+        assert!(driver.await.expect("joined").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

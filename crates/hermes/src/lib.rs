@@ -148,6 +148,10 @@ impl Adapter for Hermes {
         models::args(model)
     }
 
+    fn driver_model(&self, model: &at_harness::models::Model) -> String {
+        models::acp_id(model)
+    }
+
     fn model_needs_provider(&self) -> bool {
         true
     }

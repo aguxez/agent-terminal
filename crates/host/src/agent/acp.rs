@@ -60,6 +60,25 @@ struct Opened {
 struct ConfigOption {
     id: String,
     category: Option<String>,
+    #[serde(default)]
+    options: Vec<SelectOption>,
+}
+
+/// A select's values come flat or in named groups.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SelectOption {
+    Value { value: String },
+    Group { options: Vec<SelectOption> },
+}
+
+impl SelectOption {
+    fn values<'a>(&'a self, into: &mut Vec<&'a str>) {
+        match self {
+            SelectOption::Value { value } => into.push(value),
+            SelectOption::Group { options } => options.iter().for_each(|option| option.values(into)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -234,14 +253,37 @@ async fn set_model(peer: &Peer, session: &str, opened: Value, model: &str) -> an
     };
     let by_option = opened.config_options.iter().flatten().find(|option| option.category.as_deref() == Some("model"));
     if let Some(option) = by_option {
+        let mut advertised = Vec::new();
+        option.options.iter().for_each(|option| option.values(&mut advertised));
+        let model = advertised_model(model, &advertised)?;
         peer.call("session/set_config_option", json!({"sessionId": session, "configId": option.id, "value": model}))
             .await?;
-    } else if opened.models.as_ref().is_some_and(|models| models.get("availableModels").is_some()) {
+    } else if let Some(available) = opened.models.as_ref().and_then(|models| models.get("availableModels")) {
+        let advertised: Vec<&str> =
+            available.as_array().into_iter().flatten().filter_map(|model| model.get("modelId")?.as_str()).collect();
+        let model = advertised_model(model, &advertised)?;
         peer.call("session/set_model", json!({"sessionId": session, "modelId": model})).await?;
     } else {
         anyhow::bail!("this harness takes no model over ACP");
     }
     Ok(())
+}
+
+/// The advertised id that `asked` names: itself, else the only one that is
+/// `<provider>:<asked>`. An id no entry names goes as asked: Antigravity lists
+/// `gemini-4-neon` in its option yet takes `gemini-4-neon-high`, the id `agy
+/// models` gives.
+fn advertised_model<'a>(asked: &'a str, advertised: &[&'a str]) -> anyhow::Result<&'a str> {
+    if advertised.is_empty() || advertised.contains(&asked) {
+        return Ok(asked);
+    }
+    let suffix = format!(":{asked}");
+    let qualified: Vec<&str> = advertised.iter().copied().filter(|id| id.ends_with(&suffix)).collect();
+    match qualified.as_slice() {
+        [only] => Ok(only),
+        [] => Ok(asked),
+        several => anyhow::bail!("the model {asked} is offered by several providers ({}); name one", several.join(", ")),
+    }
 }
 
 async fn pump(peer: Peer, asked: Asked, mut incoming: mpsc::UnboundedReceiver<Incoming>, events: mpsc::Sender<Event>, allows: Allows) {
@@ -774,6 +816,38 @@ mod tests {
         let prompt = fake.recv().await;
         fake.send(json!({"jsonrpc": "2.0", "id": prompt["id"], "error": {"code": -32603, "message": "boom"}})).await;
         assert_eq!(next(&mut events).await, Event::TurnEnded(StopReason::Refused));
+    }
+
+    #[test]
+    fn a_model_is_matched_against_what_the_harness_offers() {
+        let offered = ["anthropic:claude-opus-5-5", "opencode-go:deepseek-v4.1-flash", "opencode-go:glm", "zai:glm"];
+        let matched = |asked| advertised_model(asked, &offered).map_err(|error| error.to_string());
+        assert_eq!(matched("opencode-go:glm"), Ok("opencode-go:glm"));
+        assert_eq!(matched("deepseek-v4.1-flash"), Ok("opencode-go:deepseek-v4.1-flash"));
+        assert_eq!(matched("gpt"), Ok("gpt"));
+        assert!(matched("glm").expect_err("ambiguous").contains("opencode-go:glm, zai:glm"));
+        assert_eq!(advertised_model("anything", &[]).ok(), Some("anything"));
+    }
+
+    #[tokio::test]
+    async fn a_model_several_providers_offer_stops_the_start() {
+        for opened in [
+            json!({"sessionId": "s1", "models": {"availableModels": [{"modelId": "anthropic:m"}, {"modelId": "zai:m"}]}}),
+            json!({"sessionId": "s1", "configOptions": [{"id": "model", "category": "model",
+                "options": [{"group": "g", "name": "G", "options": [{"value": "anthropic:m", "name": "A"}, {"value": "zai:m", "name": "Z"}]}]}]}),
+        ] {
+            let (client, mut fake) = pair();
+            let (read, write) = client;
+            let (started, ()) = timeout(WAIT, async {
+                tokio::join!(Acp::start(read, write, Path::new("/work"), None, Some("m")), async {
+                    fake.handshake(opened).await;
+                })
+            })
+            .await
+            .expect("start timed out");
+            let Err(error) = started else { panic!("an ambiguous model started") };
+            assert!(error.to_string().contains("anthropic:m, zai:m"), "{error}");
+        }
     }
 
     #[tokio::test]

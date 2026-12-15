@@ -115,11 +115,13 @@ async fn drive(options: AgentOptions) -> anyhow::Result<()> {
         Ok(started) => started,
         Err(error) => {
             kill(&mut child).await;
-            return Err(error.context(format!(
+            let error = error.context(format!(
                 "starting {} (its stderr is in {})",
                 options.harness.name(),
                 log_path(&options.socket).display()
-            )));
+            ));
+            tell_host(&listener, transcript::clean(&format!("{error:#}"))).await;
+            return Err(error);
         }
     };
     let mut state = Loop {
@@ -137,6 +139,19 @@ async fn drive(options: AgentOptions) -> anyhow::Result<()> {
     state.grace(&listener).await;
     kill(&mut child).await;
     Ok(())
+}
+
+/// The terminal closes with the driver, so a host waiting for `Ready` is told why.
+async fn tell_host(listener: &UnixListener, reason: String) {
+    let told = timeout(HOST_WRITE, async {
+        let (stream, _) = listener.accept().await?;
+        let (read, writer) = stream.into_split();
+        let mut host = Host { lines: BufReader::new(read).lines(), writer };
+        host.write(&FromDriver::Exited { reason }).await
+    });
+    if let Ok(Err(error)) = told.await {
+        transcript::warn(&format!("could not tell the host why: {error:#}"));
+    }
 }
 
 /// The harness's command line, or the given command as it is.
