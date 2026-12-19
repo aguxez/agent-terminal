@@ -15,6 +15,7 @@ import '../design/focus_ring.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
+import '../state/clipboard_image.dart';
 import '../state/media.dart';
 import '../state/paste_media.dart';
 import '../voice/voice_input.dart';
@@ -384,6 +385,7 @@ class ComposerRow extends StatelessWidget {
     this.onAttach,
     this.onMic,
     this.onInsert,
+    this.readClipboard = readClipboardImage,
     this.readOnly = false,
     this.textStyle,
     this.wrapper,
@@ -415,6 +417,9 @@ class ComposerRow extends StatelessWidget {
   /// and the box tells the keyboard it takes text only.
   final ValueChanged<KeyboardInsertedContent>? onInsert;
 
+  /// Reads an image from the desktop clipboard on Cmd+V / Ctrl+V.
+  final ClipboardImageReader readClipboard;
+
   /// The box takes no typing while this is set (a raw question, a secret).
   final bool readOnly;
   final TextStyle? textStyle;
@@ -440,16 +445,32 @@ class ComposerRow extends StatelessWidget {
     return wrapper == null ? row : wrapper!(row);
   }
 
-  KeyEventResult _onEnter(KeyEvent event) {
-    final desktop = switch (defaultTargetPlatform) {
-      TargetPlatform.linux || TargetPlatform.macOS || TargetPlatform.windows => true,
-      TargetPlatform.android || TargetPlatform.iOS || TargetPlatform.fuchsia => false,
-    };
+  bool get _isDesktop => switch (defaultTargetPlatform) {
+        TargetPlatform.linux || TargetPlatform.macOS || TargetPlatform.windows => true,
+        TargetPlatform.android || TargetPlatform.iOS || TargetPlatform.fuchsia => false,
+      };
+
+  bool _isPasteShortcut(HardwareKeyboard keys) => switch (defaultTargetPlatform) {
+        TargetPlatform.macOS =>
+          keys.isMetaPressed && !keys.isControlPressed && !keys.isAltPressed && !keys.isShiftPressed,
+        TargetPlatform.linux || TargetPlatform.windows =>
+          keys.isControlPressed && !keys.isMetaPressed && !keys.isAltPressed && !keys.isShiftPressed,
+        TargetPlatform.android || TargetPlatform.iOS || TargetPlatform.fuchsia => false,
+      };
+
+  KeyEventResult _onKey(KeyEvent event, bool idle) {
+    if (!_isDesktop || event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final keys = HardwareKeyboard.instance;
-    if (!desktop ||
-        event is KeyUpEvent ||
-        (key != LogicalKeyboardKey.enter && key != LogicalKeyboardKey.numpadEnter) ||
+    if (key == LogicalKeyboardKey.keyV &&
+        _isPasteShortcut(keys) &&
+        onInsert != null &&
+        !readOnly &&
+        idle) {
+      if (event is KeyDownEvent) unawaited(_paste(onInsert!));
+      return KeyEventResult.handled;
+    }
+    if ((key != LogicalKeyboardKey.enter && key != LogicalKeyboardKey.numpadEnter) ||
         keys.isControlPressed ||
         keys.isMetaPressed ||
         keys.isAltPressed ||
@@ -462,6 +483,18 @@ class ComposerRow extends StatelessWidget {
       enter.onSend?.call();
     }
     return KeyEventResult.handled;
+  }
+
+  Future<void> _paste(ValueChanged<KeyboardInsertedContent> insert) async {
+    final img = await readClipboard();
+    if (focus.context == null) return;
+    if (img != null) {
+      insert(KeyboardInsertedContent(mimeType: img.mimeType, uri: '', data: img.bytes));
+      return;
+    }
+    final field = focus.context?.findAncestorStateOfType<EditableTextState>();
+    if (field == null || !field.mounted || field.widget.readOnly) return;
+    await field.pasteText(SelectionChangedCause.keyboard);
   }
 
   void _newline() {
@@ -494,7 +527,7 @@ class ComposerRow extends StatelessWidget {
       child: Focus(
         canRequestFocus: false,
         skipTraversal: true,
-        onKeyEvent: (_, event) => _onEnter(event),
+        onKeyEvent: (_, event) => _onKey(event, idle),
         child: TextField(
           controller: controller,
           focusNode: focus,
@@ -507,6 +540,26 @@ class ComposerRow extends StatelessWidget {
           contentInsertionConfiguration: switch (onInsert) {
             final insert? => ContentInsertionConfiguration(onContentInserted: insert, allowedMimeTypes: pasteMimeTypes),
             null => null,
+          },
+          contextMenuBuilder: (_, state) => switch ((_isDesktop, onInsert, readOnly, idle)) {
+            (true, final insert?, false, true) => AdaptiveTextSelectionToolbar.buttonItems(
+                anchors: state.contextMenuAnchors,
+                buttonItems: [
+                  for (final item in state.contextMenuButtonItems)
+                    if (item.type == ContextMenuButtonType.paste)
+                      ContextMenuButtonItem(
+                        type: item.type,
+                        label: item.label,
+                        onPressed: () {
+                          ContextMenuController.removeAny();
+                          unawaited(_paste(insert));
+                        },
+                      )
+                    else
+                      item,
+                ],
+              ),
+            _ => AdaptiveTextSelectionToolbar.editableText(editableTextState: state),
           },
           style: base.copyWith(color: Color.lerp(AtColors.mu, AtColors.ink, landed)),
           cursorColor: AtColors.ink,
