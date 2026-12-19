@@ -1118,7 +1118,13 @@ class ReplyMedia extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
         padding: EdgeInsets.only(top: hasText ? 10 : 0),
-        child: MessageMedia(media: media),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AtSizes.msgYouMax),
+            child: MessageMedia(media: media),
+          ),
+        ),
       );
 }
 

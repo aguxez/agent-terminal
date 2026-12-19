@@ -803,6 +803,7 @@ class _AttachmentButtonState extends State<_AttachmentButton> {
       child: widget.child,
     );
     return FocusableActionDetector(
+      mouseCursor: SystemMouseCursors.click,
       onShowFocusHighlight: (highlight) =>
           setState(() => _highlight = highlight),
       actions: {

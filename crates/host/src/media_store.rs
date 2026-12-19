@@ -173,12 +173,19 @@ impl MediaStore {
     }
 
     /// Every complete agent turn with the photos and videos its text names.
+    #[cfg(test)]
     pub async fn apply(&self, turns: Vec<Turn>) -> Vec<Turn> {
+        self.apply_in(turns, &[]).await
+    }
+
+    /// Every complete agent turn with the photos and videos its text names,
+    /// resolving relative paths against `base_dirs` in order.
+    pub async fn apply_in(&self, turns: Vec<Turn>, base_dirs: &[PathBuf]) -> Vec<Turn> {
         let mut out = Vec::with_capacity(turns.len());
         for turn in turns {
             out.push(match turn {
                 Turn::Agent { text, complete: true, mut media } => {
-                    let (text, found) = self.read_text(&text).await;
+                    let (text, found) = self.read_text_in(&text, base_dirs).await;
                     append(&mut media, found);
                     Turn::Agent { text, complete: true, media }
                 }
@@ -189,7 +196,14 @@ impl MediaStore {
     }
 
     /// `text` without the image syntax it showed, and what it named.
+    #[cfg(test)]
     pub async fn read_text(&self, text: &str) -> (String, Vec<Media>) {
+        self.read_text_in(text, &[]).await
+    }
+
+    /// `text` without the image syntax it showed, and what it named,
+    /// resolving relative paths against `base_dirs` in order.
+    pub async fn read_text_in(&self, text: &str, base_dirs: &[PathBuf]) -> (String, Vec<Media>) {
         let reading = Reading::scan(text);
         if reading.is_empty() {
             return (text.to_owned(), Vec::new());
@@ -200,7 +214,8 @@ impl MediaStore {
                 Target::Path(path) => {
                     let store = self.clone();
                     let path = path.clone();
-                    tokio::task::spawn_blocking(move || store.read_path(&path)).await.ok().flatten()
+                    let base_dirs = base_dirs.to_vec();
+                    tokio::task::spawn_blocking(move || store.read_path(&path, &base_dirs)).await.ok().flatten()
                 }
                 Target::Url(url) => self.read_url(url).await,
             };
@@ -211,9 +226,9 @@ impl MediaStore {
 
     /// A file on this host, when it is a regular photo or video file of at
     /// most `UPLOAD_MAX`; its id is the SHA-256 of its bytes.
-    fn read_path(&self, path: &str) -> Option<Media> {
-        let kind = path_kind(path)?;
-        let path = PathBuf::from(path);
+    fn read_path(&self, raw: &str, base_dirs: &[PathBuf]) -> Option<Media> {
+        let kind = path_kind(raw)?;
+        let path = resolve_path(raw, base_dirs)?;
         let meta = std::fs::metadata(&path).ok().filter(|meta| meta.is_file() && meta.len() <= UPLOAD_MAX)?;
         let stamp = meta.modified().ok()?;
         let cached = self.known().hashed.get(&path).filter(|(at, len, _)| *at == stamp && *len == meta.len()).map(|(_, _, id)| id.clone());
@@ -382,6 +397,24 @@ impl MediaStore {
         }
         Ok(path)
     }
+}
+
+fn resolve_path(raw: &str, base_dirs: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")?;
+        return Some(PathBuf::from(home).join(rest));
+    }
+    let candidate = Path::new(raw);
+    if candidate.is_absolute() {
+        return Some(candidate.to_path_buf());
+    }
+    for base in base_dirs {
+        let joined = base.join(candidate);
+        if std::fs::metadata(&joined).is_ok_and(|meta| meta.is_file() && meta.len() <= UPLOAD_MAX) {
+            return Some(joined);
+        }
+    }
+    None
 }
 
 fn append(media: &mut Vec<Media>, found: Vec<Media>) {
@@ -778,6 +811,67 @@ mod tests {
         let restarted = store(&dir);
         let embedded_preview = restarted.preview(&embedded_id, no_download).await.expect("restarted download");
         assert_eq!((embedded_preview.width, embedded_preview.height), (32, 24));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn relative_paths_resolve_against_base_dirs_in_order() {
+        let dir = scratch("rel");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        std::fs::create_dir_all(first.join("sub")).expect("first");
+        std::fs::create_dir_all(&second).expect("second");
+        let in_first = first.join("sub/a.png");
+        let in_both_first = first.join("dup.png");
+        let in_both_second = second.join("dup.png");
+        let only_second = second.join("b.png");
+        std::fs::write(&in_first, b"first-sub").expect("in_first");
+        std::fs::write(&in_both_first, b"from-first").expect("in_both_first");
+        std::fs::write(&in_both_second, b"from-second").expect("in_both_second");
+        std::fs::write(&only_second, b"only-second").expect("only_second");
+
+        let store = store(&dir);
+        let bases = vec![first.clone(), second.clone()];
+        let (shown, media) = store
+            .read_text_in("![a](./sub/a.png) ![d](dup.png) [b](b.png) ![m](missing.png)", &bases)
+            .await;
+        assert_eq!(shown, "  [b](b.png) ![m](missing.png)");
+        assert_eq!(media.len(), 3);
+        assert_eq!(media[0].id, hash_file(&in_first).expect("hash"));
+        assert_eq!(media[1].id, hash_file(&in_both_first).expect("hash"));
+        assert_eq!(media[2].id, hash_file(&only_second).expect("hash"));
+
+        // Without base_dirs, relative paths stay untouched in text.
+        let (untouched, none) = store.read_text("![a](./sub/a.png)").await;
+        assert_eq!(untouched, "![a](./sub/a.png)");
+        assert!(none.is_empty());
+
+        // apply_in resolves relative paths on complete agent turns.
+        let turns = store
+            .apply_in(
+                vec![Turn::Agent { text: "see ./sub/a.png".into(), complete: true, media: Vec::new() }],
+                &bases,
+            )
+            .await;
+        let Turn::Agent { media, .. } = &turns[0] else { panic!("agent turn") };
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].id, hash_file(&in_first).expect("hash"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tilde_paths_expand_against_home_when_present() {
+        let Some(home) = std::env::var_os("HOME") else { return };
+        let dir = PathBuf::from(home).join(format!(".at-tilde-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("home scratch");
+        let shot = dir.join("shot.png");
+        std::fs::write(&shot, b"tilde-bytes").expect("shot");
+        let rel_to_home = format!("~/.at-tilde-test-{}/shot.png", std::process::id());
+        let store = store(&dir);
+        let (shown, media) = store.read_text(&format!("![shot]({rel_to_home})")).await;
+        assert!(shown.is_empty(), "{shown:?}");
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].id, hash_file(&shot).expect("hash"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

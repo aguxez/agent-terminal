@@ -1027,22 +1027,81 @@ impl Host {
             }
         }
         let entries = log::entries(&messages, &tasks, &asked, &finished, &files, &faces, &goals, host);
-        Ok(self.with_agent_media(entries).await)
+        Ok(self.with_agent_media_in(channel, entries).await)
     }
 
     /// What an agent's message or goal names (`at_harness::reply_media`),
     /// read as an agent's turn is.
-    async fn with_agent_media(&self, mut entries: Vec<ChannelEntry>) -> Vec<ChannelEntry> {
+    #[cfg(test)]
+    async fn with_agent_media(&self, entries: Vec<ChannelEntry>) -> Vec<ChannelEntry> {
+        self.with_agent_media_in("", entries).await
+    }
+
+    async fn with_agent_media_in(&self, channel: &str, mut entries: Vec<ChannelEntry>) -> Vec<ChannelEntry> {
+        let (workspace_cwds, pane_cwds, bound_panes) = {
+            let state = self.state.read().await;
+            let workspace_cwds: Vec<std::path::PathBuf> = state
+                .fleet
+                .workspaces
+                .iter()
+                .filter(|ws| ws.channel.as_ref().is_some_and(|ch| ch.id.0 == channel))
+                .filter_map(|ws| ws.path.as_deref())
+                .filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from)
+                .collect();
+            let pane_cwds: HashMap<String, std::path::PathBuf> = state
+                .snapshot
+                .panes
+                .iter()
+                .filter_map(|pane| pane.cwd.as_deref().filter(|cwd| !cwd.is_empty()).map(|cwd| (pane.id.clone(), std::path::PathBuf::from(cwd))))
+                .collect();
+            let bound_panes: Vec<(Option<String>, std::path::PathBuf)> = self
+                .board
+                .as_ref()
+                .map(|board| {
+                    channels::bound(&state.snapshot, board.url())
+                        .into_iter()
+                        .filter(|bound| bound.channel == channel)
+                        .filter_map(|bound| pane_cwds.get(&bound.pane.0).cloned().map(|cwd| (bound.goal, cwd)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (workspace_cwds, pane_cwds, bound_panes)
+        };
         for entry in &mut entries {
-            let (by, text, media) = match entry {
-                ChannelEntry::Message { by, text, media, .. } => (&*by, text, media),
-                ChannelEntry::Goal(goal) => (&goal.by, &mut goal.text, &mut goal.media),
+            let (by, text, media, goal_id) = match entry {
+                ChannelEntry::Message { by, text, thread, media, .. } => (&*by, text, media, thread.as_deref()),
+                ChannelEntry::Goal(goal) => (&goal.by, &mut goal.text, &mut goal.media, Some(goal.id.0.as_str())),
                 _ => continue,
             };
-            if !matches!(by, Author::Agent { .. }) {
+            let Author::Agent { pane, .. } = by else {
                 continue;
+            };
+            let mut base_dirs: Vec<std::path::PathBuf> = Vec::new();
+            let push_unique = |dirs: &mut Vec<std::path::PathBuf>, dir: &std::path::PathBuf| {
+                if !dirs.contains(dir) {
+                    dirs.push(dir.clone());
+                }
+            };
+            if let Some(goal_id) = goal_id {
+                for (bound_goal, cwd) in &bound_panes {
+                    if bound_goal.as_deref() == Some(goal_id) {
+                        push_unique(&mut base_dirs, cwd);
+                    }
+                }
             }
-            let (shown, found) = self.media.read_text(text).await;
+            if let Some(pane_id) = pane {
+                if let Some(cwd) = pane_cwds.get(&pane_id.0) {
+                    push_unique(&mut base_dirs, cwd);
+                }
+            }
+            for cwd in &workspace_cwds {
+                push_unique(&mut base_dirs, cwd);
+            }
+            for (_, cwd) in &bound_panes {
+                push_unique(&mut base_dirs, cwd);
+            }
+            let (shown, found) = self.media.read_text_in(text, &base_dirs).await;
             *text = shown;
             for item in found {
                 if !media.iter().any(|kept| kept.id == item.id) {
@@ -1830,6 +1889,7 @@ impl Host {
         // this task's worker, and read the pane's process once for both.
         let (screen_text, herdr_session, pane_id, cwd, title) =
             (view.screen.to_owned(), view.herdr_session.to_owned(), view.pane_id.to_owned(), view.cwd.to_owned(), view.title.to_owned());
+        let base_dirs: Vec<std::path::PathBuf> = (!cwd.is_empty()).then(|| std::path::PathBuf::from(&cwd)).into_iter().collect();
         let (agent_name, session) = (view.agent_name.map(str::to_owned), view.session.map(str::to_owned));
         let (session, turns_and_sources, processes) = tokio::task::spawn_blocking(move || {
             let view = PaneView {
@@ -1854,7 +1914,7 @@ impl Host {
         let busy = adapter.working(&view);
         let turns = lock(&self.stops).apply(pane, turns, queued, busy.as_ref());
         let (turns, behind) = lock(&self.follow).apply(pane, turns, queued, working, Instant::now());
-        let turns = self.media.apply(turns).await;
+        let turns = self.media.apply_in(turns, &base_dirs).await;
         if behind {
             eprintln!(
                 "zen behind: {} ({:?}, session {}) worked a turn that left its turns unchanged; the chat now says so",
@@ -5477,6 +5537,12 @@ mod tests {
             Some(client::Client::for_test(url, "local:user:ada")),
         ).with_grants(grants));
         host.refresh().await.expect("the fleet");
+        host.state.write().await.fleet.workspaces[0].channel = Some(at_proto::ChannelSummary {
+            id: ChannelId("redil".into()),
+            on_hold: 0,
+            in_play: 0,
+            goals: Vec::new(),
+        });
         host
     }
 
@@ -5505,6 +5571,12 @@ mod tests {
             Some(client::Client::for_test(url, "local:user:ada")),
         ));
         host.refresh().await.expect("the fleet");
+        host.state.write().await.fleet.workspaces[0].channel = Some(at_proto::ChannelSummary {
+            id: ChannelId("redil".into()),
+            on_hold: 0,
+            in_play: 0,
+            goals: Vec::new(),
+        });
         (host, runtime)
     }
 
@@ -5966,6 +6038,149 @@ mod tests {
         assert_eq!(theirs, "look");
         assert_eq!(theirs_media.len(), 1);
         assert_eq!(theirs_media[0].kind, at_proto::MediaKind::Photo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn channel_and_goal_entries_resolve_relative_and_linked_media() {
+        let dir = std::env::temp_dir().join(format!("at-channel-media-{}", std::process::id()));
+        let ws_root = dir.join("ws");
+        let goal_wt = dir.join("goal-wt");
+        std::fs::create_dir_all(&ws_root).expect("ws_root");
+        std::fs::create_dir_all(&goal_wt).expect("goal_wt");
+        let ws_shot = ws_root.join("shared.png");
+        let goal_shot = goal_wt.join("shared.png");
+        let linked = dir.join("my shot.png");
+        std::fs::write(&ws_shot, b"ws-bytes").expect("ws_shot");
+        std::fs::write(&goal_shot, b"goal-bytes").expect("goal_shot");
+        std::fs::write(&linked, b"linked-bytes").expect("linked");
+
+        let (url, _) = board_pages(Vec::new()).await;
+        let mut goal_pane = fake_pane("w1:p2", "w1", Some(goal_wt.to_str().expect("utf8")));
+        goal_pane.labels = channels::labels("hermes-2", "redil");
+        goal_pane.labels.insert(crate::board::goals::GOAL_LABEL.into(), "g1".into());
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "redil", Some((ws_root.to_str().expect("utf8"), false)))],
+            vec![goal_pane],
+            vec![RuntimeAgent {
+                pane_id: "w1:p2".into(),
+                kind: Some("hermes".into()),
+                name: Some("hermes-2".into()),
+                status: Status::Idle,
+                completion_seq: None,
+                episode: Episode(1),
+                interactive_ready: true,
+                session: None,
+            }],
+        );
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = Arc::new(Host::new(
+            runtime,
+            "at-hh".into(),
+            "devbox".into(),
+            Uploads::new(dir.join("uploads")),
+            Arc::default(),
+            Some(client::Client::for_test(&url, "local:user:ada")),
+        ));
+        host.refresh().await.expect("the fleet");
+        host.state.write().await.fleet.workspaces[0].channel = Some(at_proto::ChannelSummary {
+            id: ChannelId("redil".into()),
+            on_hold: 0,
+            in_play: 0,
+            goals: Vec::new(),
+        });
+
+        let linked_url = format!("file://{}", linked.display().to_string().replace(' ', "%20"));
+        let entries = host
+            .with_agent_media_in(
+                "redil",
+                vec![
+                    ChannelEntry::Message {
+                        id: "1".into(),
+                        by: Author::Agent { pane: None, profile: "hermes".into() },
+                        at: 1,
+                        text: format!("See ./shared.png and [shot]({linked_url})"),
+                        thread: Some("g1".into()),
+                        media: Vec::new(),
+                    },
+                    ChannelEntry::Message {
+                        id: "2".into(),
+                        by: Author::Agent { pane: None, profile: "hermes".into() },
+                        at: 2,
+                        text: "Root ![s](./shared.png)".into(),
+                        thread: None,
+                        media: Vec::new(),
+                    },
+                ],
+            )
+            .await;
+
+        let ChannelEntry::Message { text: g_text, media: g_media, .. } = &entries[0] else { panic!("goal msg") };
+        assert_eq!(g_text, &format!("See ./shared.png and [shot]({linked_url})"));
+        assert_eq!(g_media.len(), 2);
+
+        let ChannelEntry::Message { text: r_text, media: r_media, .. } = &entries[1] else { panic!("root msg") };
+        assert_eq!(r_text, "Root");
+        assert_eq!(r_media.len(), 1);
+        assert_ne!(g_media[0].id, r_media[0].id, "goal thread prioritized goal worktree over workspace root");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn read_zen_resolves_relative_and_file_linked_media_from_pane_cwd() {
+        let Some(home) = std::env::var_os("HOME") else { return };
+        let dir = std::env::temp_dir().join(format!("at-zen-media-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("out")).expect("out");
+        let rel_shot = dir.join("out/shot.png");
+        let file_shot = dir.join("linked shot.png");
+        std::fs::write(&rel_shot, b"rel-png").expect("rel_shot");
+        std::fs::write(&file_shot, b"file-png").expect("file_shot");
+
+        let cwd = dir.to_str().expect("utf8");
+        let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let project = std::path::PathBuf::from(home).join(".claude/projects").join(slug);
+        std::fs::create_dir_all(&project).expect("project");
+        let file_url = format!("file://{}", file_shot.display().to_string().replace(' ', "%20"));
+        let jsonl = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "type": "user",
+                "message": { "role": "user", "content": "check" }
+            }),
+            serde_json::json!({
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": format!("See ![shot](./out/shot.png) and [link]({file_url})") }],
+                    "stop_reason": "end_turn"
+                }
+            })
+        );
+        std::fs::write(project.join("zen-media-test.jsonl"), jsonl).expect("jsonl");
+
+        let mut agent = runtime_agent("w1:p1", "claude", None);
+        agent.session = Some("zen-media-test".into());
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "a", None)],
+            vec![fake_pane("w1:p1", "w1", Some(cwd))],
+            vec![agent],
+        );
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = host_with_runtime(runtime);
+        host.refresh().await.expect("the fleet");
+
+        let (turns, _, _) = host.read_zen(&PaneId("w1:p1".into())).await.expect("zen");
+        let agent_media: Vec<&at_proto::Media> = turns
+            .iter()
+            .filter_map(|turn| match turn {
+                Turn::Agent { media, .. } => Some(media.iter()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(agent_media.len(), 2, "turns: {turns:?}");
+        let _ = std::fs::remove_dir_all(&project);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -6676,6 +6891,12 @@ mod tests {
         let runtime = Arc::new(FakeRuntime::new(fleet));
         let host = host_with_runtime(runtime.clone());
         host.refresh().await.expect("the fleet");
+        host.state.write().await.fleet.workspaces[0].channel = Some(at_proto::ChannelSummary {
+            id: ChannelId("redil".into()),
+            on_hold: 0,
+            in_play: 0,
+            goals: Vec::new(),
+        });
         host.current_questions().await;
         host.scan_failures().await;
         host.read_subagents().await.expect("subagents");
@@ -6713,6 +6934,12 @@ mod tests {
         let runtime = Arc::new(FakeRuntime::new(driver_fleet()));
         let host = host_with_runtime(runtime.clone());
         host.refresh().await.expect("the fleet");
+        host.state.write().await.fleet.workspaces[0].channel = Some(at_proto::ChannelSummary {
+            id: ChannelId("redil".into()),
+            on_hold: 0,
+            in_play: 0,
+            goals: Vec::new(),
+        });
         assert!(host.send(&PaneId("w1:p1".into()), "hi", &[], &[]).await.is_err(), "its tasks come over its socket");
         assert!(host.ring("w1:p1", "board: task #1 is ready").await.is_err());
         assert!(host.answer(&PaneId("w1:p2".into()), 1, &Answer::Pick(0)).await.is_err(), "its questions are answered over its socket");
@@ -6732,9 +6959,21 @@ mod tests {
         let runtime = Arc::new(FakeRuntime::new(fleet));
         let host = host_with_runtime(runtime.clone());
         host.refresh().await.expect("the fleet");
+        host.state.write().await.fleet.workspaces[0].channel = Some(at_proto::ChannelSummary {
+            id: ChannelId("redil".into()),
+            on_hold: 0,
+            in_play: 0,
+            goals: Vec::new(),
+        });
         tokio::time::sleep(crate::waiting::POLL_INTERVAL).await;
         assert!(!host.waiting_in_use().await, "a driver's questions come over its socket, so nothing is due");
         host.refresh().await.expect("the fleet");
+        host.state.write().await.fleet.workspaces[0].channel = Some(at_proto::ChannelSummary {
+            id: ChannelId("redil".into()),
+            on_hold: 0,
+            in_play: 0,
+            goals: Vec::new(),
+        });
         assert!(lock(&host.waiting).overrides().is_empty());
         assert!(!runtime.calls().iter().any(|call| matches!(call, Call::Screen(_))), "{:?}", runtime.calls());
     }
@@ -6982,6 +7221,12 @@ mod tests {
         assert_eq!(prompts_to(&runtime, "w1:p2").len(), 1);
         assert!(host.notices.of("redil").is_empty());
         host.refresh().await.expect("the fleet");
+        host.state.write().await.fleet.workspaces[0].channel = Some(at_proto::ChannelSummary {
+            id: ChannelId("redil".into()),
+            on_hold: 0,
+            in_play: 0,
+            goals: Vec::new(),
+        });
         let state = host.state.read().await;
         let tells = |pane: &str| {
             let found = state.fleet.workspaces.iter().flat_map(|workspace| &workspace.panes).find(|candidate| candidate.id.0 == pane);

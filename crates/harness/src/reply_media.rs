@@ -3,14 +3,17 @@
 //! through this one parser, so what a harness draws around its reply never
 //! matters, only its markdown does.
 //!
-//! Three forms count, in order of appearance, each file once:
-//! - a markdown image `![alt](<target>)` whose target is an absolute path,
-//!   a `file://` path with a photo or video extension, or an http(s) URL. A
-//!   found image's syntax leaves the text; any other link stays.
+//! Four forms count, in order of appearance, each file once:
+//! - a markdown image `![alt](<target>)` whose target is a local path
+//!   (absolute, relative, or `~/...`), a `file://` path with a photo or video
+//!   extension, or an http(s) URL. A found image's syntax leaves the text.
+//! - a markdown link `[label](<target>)` whose target is a local path, a
+//!   `file://` path, or an http(s) URL with a photo or video extension. The
+//!   text keeps the link.
 //! - a `MEDIA:<path>` line (Hermes' way of attaching a file to a reply). A
 //!   found line leaves the text.
-//! - a bare absolute path with a photo or video extension in prose or inline
-//!   code. The text keeps it.
+//! - a bare path (absolute, relative, `~/...`, or `file:///...`) with a photo
+//!   or video extension in prose or inline code. The text keeps it.
 //!
 //! Fenced code blocks are skipped: a listing is not the agent showing a file.
 //! The parser reads no file: [`Reading::scan`] lists what the text names and
@@ -143,7 +146,7 @@ fn scan_line(text: &str, line: Range<usize>, found: &mut Vec<Found>) {
     let mut at = 0;
     while let Some(open) = body[at..].find("![") {
         let start = at + open;
-        match image_at(body, start) {
+        match link_at(body, start + 1, true) {
             Some((target, end)) => {
                 taken.push(start..end);
                 let removal = Removal::Cut(whole_line_if_alone(text, &line, line.start + start..line.start + end));
@@ -151,6 +154,22 @@ fn scan_line(text: &str, line: Range<usize>, found: &mut Vec<Found>) {
                 at = end;
             }
             None => at = start + 2,
+        }
+    }
+    at = 0;
+    while let Some(open) = body[at..].find('[') {
+        let start = at + open;
+        if taken.iter().any(|range| range.contains(&start)) || (start > 0 && body.as_bytes()[start - 1] == b'!') {
+            at = start + 1;
+            continue;
+        }
+        match link_at(body, start, false) {
+            Some((target, end)) => {
+                taken.push(start..end);
+                order.push((start, Found { target, removal: Removal::Keep }));
+                at = end;
+            }
+            None => at = start + 1,
         }
     }
     order.append(&mut bare_paths(body, &taken));
@@ -168,10 +187,11 @@ fn whole_line_if_alone(text: &str, line: &Range<usize>, image: Range<usize>) -> 
     }
 }
 
-/// `![alt](target)` at `start` (which holds `![`): its target and where it ends
-/// in `body`, when the target is one a reply may show.
-fn image_at(body: &str, start: usize) -> Option<(Target, usize)> {
-    let alt_end = start + 2 + body[start + 2..].find(']')?;
+/// `[label](target)` (or the `[alt](target)` of `![alt](target)`) at
+/// `bracket_start` (which holds `[`): its target and where it ends in `body`,
+/// when the target is one a reply may show.
+fn link_at(body: &str, bracket_start: usize, allow_any_http: bool) -> Option<(Target, usize)> {
+    let alt_end = bracket_start + 1 + body[bracket_start + 1..].find(']')?;
     let rest = body[alt_end + 1..].strip_prefix('(')?;
     let open = alt_end + 2;
     let (raw, close) = if let Some(angled) = rest.strip_prefix('<') {
@@ -191,7 +211,7 @@ fn image_at(body: &str, start: usize) -> Option<(Target, usize)> {
         }
         (target, open + end)
     };
-    let target = image_target(raw)?;
+    let target = link_target(raw, allow_any_http)?;
     Some((target, close + 1))
 }
 
@@ -201,9 +221,22 @@ fn is_title(tail: &str) -> bool {
         && ((tail.starts_with('"') && tail.ends_with('"')) || (tail.starts_with('\'') && tail.ends_with('\'')))
 }
 
-fn image_target(raw: &str) -> Option<Target> {
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        return Some(Target::Url(raw.to_owned()));
+fn is_http_url(raw: &str) -> bool {
+    raw.starts_with("http://") || raw.starts_with("https://")
+}
+
+fn url_path(url: &str) -> &str {
+    let without_scheme = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+    let path_and_rest = match without_scheme.find('/') {
+        Some(idx) => &without_scheme[idx..],
+        None => "",
+    };
+    path_and_rest.split(['?', '#']).next().unwrap_or(path_and_rest)
+}
+
+fn link_target(raw: &str, allow_any_http: bool) -> Option<Target> {
+    if is_http_url(raw) {
+        return (allow_any_http || has_media_extension(url_path(raw))).then(|| Target::Url(raw.to_owned()));
     }
     let path = raw.strip_prefix("file://").unwrap_or(raw);
     let path = percent_decode(path)?;
@@ -214,14 +247,19 @@ fn image_target(raw: &str) -> Option<Target> {
 fn media_path(rest: &str) -> Option<String> {
     let path = rest.trim().trim_matches(|c| matches!(c, '`' | '"' | '\''));
     let path = path.strip_prefix("file://").unwrap_or(path);
-    match media_path_of(path)? {
+    let path = percent_decode(path)?;
+    match media_path_of(&path)? {
         Target::Path(path) => Some(path),
         Target::Url(_) => None,
     }
 }
 
+fn has_scheme_or_drive(path: &str) -> bool {
+    path.split('/').next().is_some_and(|first| first.contains(':'))
+}
+
 fn media_path_of(path: &str) -> Option<Target> {
-    (path.starts_with('/') && has_media_extension(path)).then(|| Target::Path(path.to_owned()))
+    (!path.is_empty() && !has_scheme_or_drive(path) && has_media_extension(path)).then(|| Target::Path(path.to_owned()))
 }
 
 fn has_media_extension(path: &str) -> bool {
@@ -229,9 +267,10 @@ fn has_media_extension(path: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && media_kind(&ext.to_ascii_lowercase()).is_some())
 }
 
-/// The absolute media paths in `body` outside `taken`, each starting at a
-/// boundary (the line's start, a space or an opening quote, backtick or
-/// bracket), so `a/b.png`, `./b.png` and a URL's path are never read.
+/// The media paths in `body` outside `taken`, each starting at a boundary
+/// (the line's start, a space or an opening quote, backtick or bracket).
+/// URLs with non-`file://` schemes and drive-prefixed paths are skipped whole
+/// so their path segments are never misparsed as bare paths.
 fn bare_paths(body: &str, taken: &[Range<usize>]) -> Vec<(usize, Found)> {
     let mut out = Vec::new();
     let mut previous: Option<char> = None;
@@ -239,15 +278,27 @@ fn bare_paths(body: &str, taken: &[Range<usize>]) -> Vec<(usize, Found)> {
     while let Some((at, c)) = chars.next() {
         let boundary = previous.is_none_or(|p| p.is_whitespace() || matches!(p, '`' | '"' | '\'' | '(' | '[' | '<'));
         previous = Some(c);
-        if c != '/' || !boundary || taken.iter().any(|range| range.contains(&at)) {
+        if !boundary || taken.iter().any(|range| range.contains(&at)) {
+            continue;
+        }
+        if !(c == '/' || c == '~' || c == '.' || c.is_alphanumeric() || c == '_') {
             continue;
         }
         let end = body[at..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ')' | ']' | '>' | '<' | '*'))
+            .find(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | ')' | ']' | '>' | '<' | '*'))
             .map_or(body.len(), |len| at + len);
         let token = body[at..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
-        if has_media_extension(token) {
-            out.push((at, Found { target: Target::Path(token.to_owned()), removal: Removal::Keep }));
+        if !token.is_empty() {
+            let target = if let Some(rest) = token.strip_prefix("file://") {
+                percent_decode(rest).and_then(|decoded| media_path_of(&decoded))
+            } else if has_scheme_or_drive(token) {
+                None
+            } else {
+                media_path_of(token)
+            };
+            if let Some(target) = target {
+                out.push((at, Found { target, removal: Removal::Keep }));
+            }
         }
         while chars.peek().is_some_and(|(next, _)| *next < at + token.len()) {
             chars.next();
@@ -338,7 +389,7 @@ mod tests {
 
     #[test]
     fn links_that_are_not_media_are_left_alone() {
-        let text = "See [the docs](https://example.com/docs) and [log](/var/log/x.txt) and ![x](/etc/passwd) ![y](notes.png)";
+        let text = "See [the docs](https://example.com/docs) and [log](/var/log/x.txt) and ![x](/etc/passwd) ![y](notes.txt)";
         let (shown, found) = read(text);
         assert_eq!(shown, text);
         assert!(found.is_empty());
@@ -360,10 +411,87 @@ mod tests {
     }
 
     #[test]
-    fn relative_paths_and_urls_are_ignored() {
-        let (text, found) = read("see ./a.png and b/c.png and ~/d.png and https://example.com/e.png and a:/f.png");
+    fn urls_and_drive_paths_are_not_misparsed_as_bare_paths() {
+        let text = "see https://example.com/e.png and http://localhost:8080/a/b.mp4?x=1 and a:/f.png";
+        let (shown, found) = read(text);
+        assert_eq!(shown, text);
         assert!(found.is_empty(), "{found:?}");
-        assert!(text.contains("./a.png"));
+    }
+
+    #[test]
+    fn relative_and_tilde_paths_work_in_images_media_lines_and_prose() {
+        let text = "![a](./shot.png) ![b](~/Desktop/b.png) `app/build/screens/c.png` ../d.mp4 e.webp\nMEDIA:./f.png\nMEDIA:~/g.jpg\nMEDIA:h.mov";
+        let reading = Reading::scan(text);
+        assert_eq!(
+            reading.targets(),
+            [
+                Target::Path("./shot.png".into()),
+                Target::Path("~/Desktop/b.png".into()),
+                Target::Path("app/build/screens/c.png".into()),
+                Target::Path("../d.mp4".into()),
+                Target::Path("e.webp".into()),
+                Target::Path("./f.png".into()),
+                Target::Path("~/g.jpg".into()),
+                Target::Path("h.mov".into()),
+            ]
+        );
+        let (shown, found) = read(text);
+        assert_eq!(ids(&found), "sbcdefgh");
+        assert_eq!(shown, "  `app/build/screens/c.png` ../d.mp4 e.webp");
+    }
+
+    #[test]
+    fn markdown_links_to_media_keep_link_text_and_emit_targets() {
+        let text = concat!(
+            "See [abs](/tmp/a.png), ",
+            "[file](file:///tmp/my%20b.jpg), ",
+            "[tilde](~/c.webp), ",
+            "[rel](<../d e.png> \"title\"), ",
+            "[web](https://example.com/e.png?w=800#top), ",
+            "and [docs](https://example.com/docs) and [log](/var/log/x.txt)."
+        );
+        let reading = Reading::scan(text);
+        assert_eq!(
+            reading.targets(),
+            [
+                Target::Path("/tmp/a.png".into()),
+                Target::Path("/tmp/my b.jpg".into()),
+                Target::Path("~/c.webp".into()),
+                Target::Path("../d e.png".into()),
+                Target::Url("https://example.com/e.png?w=800#top".into()),
+            ]
+        );
+        let (shown, found) = read(text);
+        assert_eq!(shown, text);
+        assert_eq!(found.len(), 5);
+    }
+
+    #[test]
+    fn bare_file_urls_are_percent_decoded_and_kept_in_text() {
+        let text = "Open file:///tmp/my%20a.png and `file:///tmp/b%20c.mp4` and file:///etc/passwd.";
+        let reading = Reading::scan(text);
+        assert_eq!(
+            reading.targets(),
+            [Target::Path("/tmp/my a.png".into()), Target::Path("/tmp/b c.mp4".into())]
+        );
+        let (shown, found) = read(text);
+        assert_eq!(shown, text);
+        assert_eq!(found.len(), 2);
+    }
+
+    #[test]
+    fn unresolved_relative_images_and_media_lines_stay_in_text() {
+        let text = "![x](./missing.png)\nMEDIA:../missing.png";
+        let (shown, found) = read_reply(text, |_| None);
+        assert_eq!(shown, text);
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn tilde_fenced_code_is_skipped() {
+        let text = "~~~\n![a](/tmp/a.png)\n[b](~/b.png)\n./c.png\n~~~\n./d.png";
+        let reading = Reading::scan(text);
+        assert_eq!(reading.targets(), [Target::Path("./d.png".into())]);
     }
 
     #[test]

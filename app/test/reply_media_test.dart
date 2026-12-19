@@ -1,9 +1,13 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:redil/design/tokens.dart';
 import 'package:redil/native/fake_at_native.dart';
 import 'package:redil/proto/json.dart';
 import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/conversation.dart';
 import 'package:redil/screens/goal_view.dart';
 import 'package:redil/screens/markdown_view.dart';
 import 'package:redil/screens/media_tiles.dart';
@@ -350,6 +354,149 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(MediaTile), findsOneWidget);
       expect(tester.widget<MediaTile>(find.byType(MediaTile)).bytes, _png);
+    });
+  });
+
+  void setViewport(WidgetTester tester, Size size) {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+  }
+
+  group('mobile and desktop layout', () {
+    for (final (label, size, isDesktop) in [
+      ('mobile', const Size(390, 844), false),
+      ('desktop', const Size(1280, 800), true),
+    ]) {
+      testWidgets('zen chat renders single, grid, and 5-photo stack on $label without overflow', (tester) async {
+        setViewport(tester, size);
+        final ids = [for (var i = 1; i <= 9; i++) _id(i)];
+        for (final id in ids) {
+          mediaPreviews[id] = _picture();
+        }
+        await tester.pumpWidget(_zen(_zenState([
+          _reply('Single.', media: _media([(ids[0], 'photo')])),
+          _reply('Grid.', media: _media([for (final id in ids.sublist(1, 4)) (id, 'photo')])),
+          _reply('Stack.', media: _media([for (final id in ids.sublist(4, 9)) (id, 'photo')])),
+        ])));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MediaTile), findsNWidgets(7));
+        expect(find.text('5 photos'), findsOneWidget);
+
+        if (isDesktop) {
+          final replyMediaRect = tester.getRect(find.byType(ReplyMedia).first);
+          final messageMediaRect = tester.getRect(find.byType(MessageMedia).first);
+          expect(messageMediaRect.width, AtSizes.msgYouMax);
+          expect(messageMediaRect.left, replyMediaRect.left);
+        }
+      });
+
+      testWidgets('goal chat renders single, grid, and 5-photo stack on $label without overflow', (tester) async {
+        setViewport(tester, size);
+        final ids = [for (var i = 1; i <= 9; i++) _id(i)];
+        for (final id in ids) {
+          mediaPreviews[id] = _picture();
+        }
+        await tester.pumpWidget(_board(_goalState([
+          _message('3', _agent, 'Single.', media: _media([(ids[0], 'photo')])),
+          _message('4', _agent, 'Grid.', media: _media([for (final id in ids.sublist(1, 4)) (id, 'photo')])),
+          _message('5', _agent, 'Stack.', media: _media([for (final id in ids.sublist(4, 9)) (id, 'photo')])),
+        ])));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MediaTile), findsNWidgets(7));
+        expect(find.text('5 photos'), findsOneWidget);
+
+        if (isDesktop) {
+          final replyMediaRect = tester.getRect(find.byType(ReplyMedia).first);
+          final messageMediaRect = tester.getRect(find.byType(MessageMedia).first);
+          expect(messageMediaRect.width, AtSizes.msgYouMax);
+          expect(messageMediaRect.left, replyMediaRect.left);
+        }
+      });
+    }
+
+    testWidgets('desktop hover on agent reply attachment shows pointer cursor', (tester) async {
+      setViewport(tester, const Size(1280, 800));
+      final id = _id(1);
+      mediaPreviews[id] = _picture();
+      await tester.pumpWidget(_zen(_zenState([_reply('Shot.', media: _media([(id, 'photo')]))])));
+      await tester.pumpAndSettle();
+
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(pointer.hover(tester.getCenter(find.byType(MediaTile))));
+      await tester.pump();
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.click,
+      );
+    });
+  });
+
+  group('image-only agent replies', () {
+    testWidgets('render in zen chat without top gap', (tester) async {
+      setViewport(tester, const Size(390, 844));
+      final id = _id(1);
+      mediaPreviews[id] = _picture();
+      await tester.pumpWidget(_zen(_zenState([_reply('', media: _media([(id, 'photo')]))])));
+      await tester.pumpAndSettle();
+      expect(find.byType(MediaTile), findsOneWidget);
+      final replyMediaRect = tester.getRect(find.byType(ReplyMedia));
+      final tileRect = tester.getRect(find.byType(MediaTile));
+      expect(tileRect.top, replyMediaRect.top);
+    });
+
+    testWidgets('render in goal chat without top gap', (tester) async {
+      setViewport(tester, const Size(390, 844));
+      final id = _id(1);
+      mediaPreviews[id] = _picture();
+      await tester.pumpWidget(_board(_goalState([
+        _message('3', _agent, '', media: _media([(id, 'photo')])),
+      ])));
+      await tester.pumpAndSettle();
+      expect(find.byType(MediaTile), findsOneWidget);
+      final replyMediaRect = tester.getRect(find.byType(ReplyMedia));
+      final tileRect = tester.getRect(find.byType(MediaTile));
+      expect(tileRect.top, replyMediaRect.top);
+    });
+  });
+
+  group('photo viewer', () {
+    testWidgets('tapping an agent reply photo opens PhotoViewer and Escape closes it in zen chat', (tester) async {
+      setViewport(tester, const Size(1280, 800));
+      final id = _id(1);
+      mediaPreviews[id] = _picture();
+      await tester.pumpWidget(_zen(_zenState([_reply('Shot.', media: _media([(id, 'photo')]))])));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(MediaTile));
+      await tester.pumpAndSettle();
+      expect(find.text('attachments'), findsOneWidget);
+      expect(find.text('1 / 1'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('attachments'), findsNothing);
+    });
+
+    testWidgets('tapping an agent reply photo opens PhotoViewer and Escape closes it in goal chat', (tester) async {
+      setViewport(tester, const Size(1280, 800));
+      final id = _id(1);
+      mediaPreviews[id] = _picture();
+      await tester.pumpWidget(_board(_goalState([
+        _message('3', _agent, 'Shot.', media: _media([(id, 'photo')])),
+      ])));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(MediaTile));
+      await tester.pumpAndSettle();
+      expect(find.text('attachments'), findsOneWidget);
+      expect(find.text('1 / 1'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('attachments'), findsNothing);
     });
   });
 }
