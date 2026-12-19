@@ -486,18 +486,18 @@ async fn probe(source: &Path) -> Result<(u32, u32, Option<f64>), String> {
 async fn make_preview(source: &Path, kind: MediaKind, out: &Path) -> Result<Preview, String> {
     let (width, height, length) = probe(source).await?;
     let seconds = (kind == MediaKind::Video).then(|| length.map_or(1, |length| (length.ceil() as u32).max(1)));
-    let at = if seconds.is_some() && length.is_some_and(|length| length >= 1.0) { "1" } else { "0" };
     let scale = format!("scale=w=min({PREVIEW_EDGE}\\,iw):h=min({PREVIEW_EDGE}\\,ih):force_original_aspect_ratio=decrease");
-    let args: [&std::ffi::OsStr; 16] = [
-        "-nostdin".as_ref(),
-        "-v".as_ref(),
-        "error".as_ref(),
-        "-y".as_ref(),
-        "-ss".as_ref(),
-        at.as_ref(),
+    let mut all: Vec<&std::ffi::OsStr> = vec!["-nostdin".as_ref(), "-v".as_ref(), "error".as_ref(), "-y".as_ref()];
+    if kind == MediaKind::Video && length.is_some_and(|length| length >= 1.0) {
+        all.push("-ss".as_ref());
+        all.push("1".as_ref());
+    }
+    all.extend([
         "-i".as_ref(),
         source.as_os_str(),
         "-frames:v".as_ref(),
+        "1".as_ref(),
+        "-update".as_ref(),
         "1".as_ref(),
         "-vf".as_ref(),
         scale.as_ref(),
@@ -505,9 +505,8 @@ async fn make_preview(source: &Path, kind: MediaKind, out: &Path) -> Result<Prev
         "3".as_ref(),
         "-f".as_ref(),
         "image2".as_ref(),
-    ];
-    let mut all: Vec<&std::ffi::OsStr> = args.to_vec();
-    all.push(out.as_os_str());
+        out.as_os_str(),
+    ]);
     let output = run("ffmpeg", &all).await?;
     if !output.status.success() {
         let _ = tokio::fs::remove_file(out).await;
@@ -641,6 +640,26 @@ mod tests {
         let again = store.preview(&media[0].id, no_download).await.expect("cached");
         assert_eq!(again, preview);
         assert!(dir.join("media/previews").join(format!("{}.jpg", media[0].id)).is_file());
+    }
+
+    #[tokio::test]
+    async fn a_jpeg_photo_produces_a_valid_preview() {
+        if !ffmpeg_present() {
+            return;
+        }
+        let dir = scratch("jpeg");
+        let photo = dir.join("photo.jpg");
+        make(&["-f", "lavfi", "-i", "color=c=orange:s=640x480", "-frames:v", "1", photo.to_str().expect("utf8")]);
+        let store = store(&dir);
+        let (_, media) = store.read_text(&format!("![shot]({})", photo.display())).await;
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].kind, MediaKind::Photo);
+        let preview = store.preview(&media[0].id, no_download).await.expect("jpeg preview");
+        assert_eq!((preview.width, preview.height, preview.seconds), (640, 480, None));
+        assert!(!preview.jpeg.is_empty());
+        assert_eq!(&preview.jpeg[..2], [0xff, 0xd8]);
+        assert_eq!(jpeg_size(&preview.jpeg), (640, 480));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

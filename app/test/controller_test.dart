@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -812,6 +813,69 @@ void main() {
       expect(mediaPreviews[id]!.bytes, jpeg);
       await _close(controller, gw, native);
     });
+
+    test('reconnected during an in-flight disk read does not duplicate FetchPreview or corrupt chunks', () async {
+      final gate = Completer<MediaPreview?>();
+      var reads = 0;
+      final cache = _MemoryPreviews({}, onRead: (_) {
+        reads++;
+        return gate.future;
+      });
+      final (controller, gw, native) = await _live(previewCache: cache);
+      gw.previewFor = (fetch) => [
+            chunk(fetch.id, 0, jpeg.sublist(0, 4)),
+            chunk(fetch.id, 4, jpeg.sublist(4, 8)),
+            chunk(fetch.id, 8, jpeg.sublist(8), last: true),
+          ];
+
+      mediaPreviews.want([id]);
+      expect(reads, 1);
+
+      mediaPreviews.reconnected();
+      expect(reads, 1, reason: 'in-flight disk read is deduplicated across reconnect');
+      expect(gw.received.whereType<FetchPreview>(), isEmpty);
+
+      gate.complete(null);
+      await _until(() => mediaPreviews[id] != null);
+      expect(mediaPreviews[id]!.bytes, jpeg);
+      expect(gw.received.whereType<FetchPreview>().where((f) => f.id == id), hasLength(1));
+      await _close(controller, gw, native);
+    });
+
+    test('a disk read finishing after mediaPreviews already has the id does not send FetchPreview', () async {
+      final gate = Completer<MediaPreview?>();
+      final cache = _MemoryPreviews({}, onRead: (_) => gate.future);
+      final (controller, gw, native) = await _live(previewCache: cache);
+
+      mediaPreviews.want([id]);
+      final existing = MediaPreview(bytes: jpeg, width: 160, height: 120);
+      mediaPreviews[id] = existing;
+      gate.complete(null);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(gw.received.whereType<FetchPreview>(), isEmpty);
+      expect(mediaPreviews[id], same(existing));
+      await _close(controller, gw, native);
+    });
+
+    test('a duplicate PreviewMsg stream mid-stream or after completion does not corrupt the preview', () async {
+      final (controller, gw, native) = await _live();
+      gw.previewFor = (fetch) => [
+            chunk(fetch.id, 0, jpeg.sublist(0, 4)),
+            chunk(fetch.id, 0, jpeg.sublist(0, 4)),
+            chunk(fetch.id, 4, jpeg.sublist(4, 8)),
+            chunk(fetch.id, 4, jpeg.sublist(4, 8)),
+            chunk(fetch.id, 8, jpeg.sublist(8), last: true),
+            chunk(fetch.id, 8, jpeg.sublist(8), last: true),
+            chunk(fetch.id, 0, jpeg.sublist(0, 2), last: true),
+          ];
+
+      mediaPreviews.want([id]);
+      await _until(() => mediaPreviews[id] != null);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(mediaPreviews[id]!.bytes, jpeg);
+      await _close(controller, gw, native);
+    });
   });
 }
 
@@ -835,12 +899,13 @@ Attachment _photo(int size) {
 }
 
 final class _MemoryPreviews implements PreviewCache {
-  _MemoryPreviews(this.kept);
+  _MemoryPreviews(this.kept, {this.onRead});
 
   final Map<String, MediaPreview> kept;
+  final Future<MediaPreview?> Function(String id)? onRead;
 
   @override
-  Future<MediaPreview?> read(String id) async => kept[id];
+  Future<MediaPreview?> read(String id) async => onRead != null ? onRead!(id) : kept[id];
 
   @override
   Future<void> write(String id, MediaPreview preview) async => kept[id] = preview;

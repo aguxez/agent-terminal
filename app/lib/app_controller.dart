@@ -371,20 +371,29 @@ final class AppController extends ChangeNotifier {
   /// Previews arriving, by media id, until their last chunk.
   final Map<String, _PreviewParts> _previews = {};
 
+  /// Preview ids whose disk read is in flight.
+  final Set<String> _diskReads = {};
+
   /// Looks for the preview of [id] on the disk, then asks the host.
   bool _fetchPreview(String id) {
+    if (mediaPreviews.containsKey(id)) return true;
     final cache = previewCache;
     if (cache == null) return _sendFetch(id);
-    unawaited(_fromDiskOrHost(cache, id));
+    if (_diskReads.add(id)) unawaited(_fromDiskOrHost(cache, id));
     return true;
   }
 
   Future<void> _fromDiskOrHost(PreviewCache cache, String id) async {
-    final kept = await cache.read(id);
-    if (kept != null) {
-      mediaPreviews[id] = kept;
-    } else if (!_sendFetch(id)) {
-      mediaPreviews.unask(id);
+    try {
+      final kept = await cache.read(id);
+      if (_disposed) return;
+      if (kept != null) {
+        mediaPreviews[id] = kept;
+      } else if (!mediaPreviews.containsKey(id) && !_sendFetch(id)) {
+        mediaPreviews.unask(id);
+      }
+    } finally {
+      _diskReads.remove(id);
     }
   }
 
@@ -404,7 +413,12 @@ final class AppController extends ChangeNotifier {
   bool _sendFetch(String id) => _gateway?.send(FetchPreview(id)) ?? false;
 
   void _onPreview(PreviewMsg msg) {
-    final parts = msg.offset == 0 ? (_previews[msg.id] = _PreviewParts()) : _previews[msg.id];
+    if (mediaPreviews.containsKey(msg.id)) {
+      _previews.remove(msg.id);
+      return;
+    }
+    final existing = _previews[msg.id];
+    if (existing != null && msg.offset < existing.length) return;
     final Uint8List chunk;
     try {
       chunk = base64Decode(msg.data);
@@ -413,6 +427,7 @@ final class AppController extends ChangeNotifier {
       mediaPreviews.failed(msg.id);
       return;
     }
+    final parts = existing ?? (msg.offset == 0 ? (_previews[msg.id] = _PreviewParts()) : null);
     if (parts == null || parts.length != msg.offset) {
       _previews.remove(msg.id);
       mediaPreviews.failed(msg.id);

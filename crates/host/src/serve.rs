@@ -1721,9 +1721,9 @@ impl Host {
             }
             Some(adapter) => {
                 self.run_actions(pane, adapter.prompt_with_media(text, &attached)).await?;
-                self.confirm_sent(pane, adapter, &attachments::unsent_text(text, &attached)).await?;
                 let sent = attachments::sent(media, &attached);
                 self.warm_media(&sent);
+                self.confirm_sent(pane, adapter, &attachments::unsent_text(text, &attached)).await?;
                 lock(&self.sent_media).sent(pane, text, &sent);
                 Ok(())
             }
@@ -4330,7 +4330,10 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                             write_message(&mut write, &message).await?;
                         }
                     }
-                    Err(reason) => write_message(&mut write, &ServerMsg::PreviewFailed { id, reason }).await?,
+                    Err(reason) => {
+                        eprintln!("preview {id} failed: {reason}");
+                        write_message(&mut write, &ServerMsg::PreviewFailed { id, reason }).await?;
+                    }
                 }
             }
             Some((request, result)) = started_rx.recv() => {
