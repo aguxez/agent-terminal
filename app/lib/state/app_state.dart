@@ -135,7 +135,7 @@ final class PendingPrompt extends Mutation {
     return turns.any((turn) {
       if (turn is! YouTurn) return false;
       if (ids.isNotEmpty && !_sameIds(ids, turn.media)) return false;
-      if (turn.queued) return heldAs(text, turn);
+      if (turn.queued) return sent.isEmpty ? ids.isNotEmpty : heldAs(text, turn);
       return (turn.at ?? 0) >= at - clockSlack && squash(turn.text).contains(sent);
     });
   }
@@ -625,12 +625,23 @@ final class PendingPost extends Mutation {
 
   bool _isMine(ChannelEntry e) {
     final sent = PendingPrompt.squash(text);
-    if (sent.isEmpty || hardline != null) return false;
+    if ((sent.isEmpty && media.isEmpty) || hardline != null) return false;
     final from = (at ?? 0) - PendingPrompt.clockSlack;
+    final ids = [for (final m in media) m.id];
     return switch (e) {
       ChannelMessage() =>
-        thread != null && e.by is YouAuthor && e.thread == thread && e.at >= from && PendingPrompt.squash(e.text) == sent,
-      ChannelGoal() => thread == null && e.by is YouAuthor && e.at >= from && PendingPrompt.squash(e.text) == sent,
+        thread != null &&
+        e.by is YouAuthor &&
+        e.thread == thread &&
+        e.at >= from &&
+        PendingPrompt.squash(e.text) == sent &&
+        (ids.isEmpty || PendingPrompt._sameIds(ids, e.media)),
+      ChannelGoal() =>
+        thread == null &&
+        e.by is YouAuthor &&
+        e.at >= from &&
+        PendingPrompt.squash(e.text) == sent &&
+        (ids.isEmpty || PendingPrompt._sameIds(ids, e.media)),
       ChannelTask() || ChannelHost() || ChannelUnknown() => false,
     };
   }

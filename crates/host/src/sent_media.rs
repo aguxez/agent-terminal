@@ -105,4 +105,13 @@ mod tests {
         let turns = vec![you("clip", vec![])];
         assert_eq!(sent.apply(&pane, turns.clone()), turns);
     }
+
+    #[test]
+    fn an_empty_caption_photo_maps_its_id_to_an_empty_turn() {
+        let pane = PaneId("w1:p1".into());
+        let mut sent = SentMedia::default();
+        sent.sent(&pane, "", &[photo("a")]);
+        let turns = vec![you("", vec![photo("x")])];
+        assert_eq!(sent.apply(&pane, turns), vec![you("", vec![photo("a")])]);
+    }
 }

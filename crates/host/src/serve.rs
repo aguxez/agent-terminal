@@ -6077,6 +6077,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_image_only_post_succeeds_without_text() {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+
+        let bytes = b"fake-jpeg-bytes";
+        let id: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+        let name = format!("{id}.jpg");
+        let (url, seen) = board_pages(vec![
+            Page::ok("POST", "/api/board/attachments", r#"{"attachment":{"id":"att-1","name":"photo.jpg"}}"#),
+            Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"79"}}"#),
+        ])
+        .await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone
+            .say(&ClientMsg::Upload {
+                name: name.clone(),
+                offset: 0,
+                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                last: true,
+            })
+            .await;
+        assert!(matches!(phone.until(|message| matches!(message, ServerMsg::Received { .. })).await, ServerMsg::Received { .. }));
+        phone
+            .say(&ClientMsg::Post {
+                request: 10,
+                channel: ChannelId("nails".into()),
+                text: String::new(),
+                thread: Some("23".into()),
+                mentions: Vec::new(),
+                media: vec![name],
+                files: Vec::new(),
+                resume: false,
+                terms: None,
+                agrees: None,
+                hardline: None,
+                notes: Vec::new(),
+            })
+            .await;
+        assert!(matches!(phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await, ServerMsg::Posted { request: 10, id } if id == "79"));
+        let saw = seen.lock().expect("the request log").clone();
+        let post = saw.iter().find(|req| req.path == "/api/board/messages").expect("posted message");
+        let body: Value = serde_json::from_str(&post.body).expect("a JSON body");
+        assert_eq!(body["text"], "");
+        assert_eq!(body["re"], "23");
+        assert_eq!(body["attachments"], serde_json::json!(["att-1"]));
+    }
+
+    #[tokio::test]
     async fn a_mention_of_a_pane_the_fleet_does_not_hold_fails_the_post() {
         let (url, seen) = board_pages(Vec::new()).await;
         let mut phone = phone(host_on(&url, false).await).await;

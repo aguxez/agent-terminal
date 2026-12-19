@@ -271,4 +271,31 @@ mod tests {
         assert_eq!(shown, "Saved it.");
         assert_eq!(found.iter().map(|item| item.kind).collect::<Vec<_>>(), [at_proto::MediaKind::Photo, at_proto::MediaKind::Video]);
     }
+
+    #[test]
+    fn image_only_user_input_round_trips_with_empty_text_and_photo() {
+        let dir = std::env::temp_dir().join(format!("at-agy-img-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let shot = dir.join("uploaded_media_1.jpg");
+        std::fs::write(&shot, b"fake-jpeg").expect("write");
+        let records = vec![serde_json::json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-19T08:18:25Z",
+            "content": format!("<USER_REQUEST>\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s):\n- {}\n</ADDITIONAL_METADATA>", shot.display()),
+            "media": [{"mime_type": "image/jpeg", "uri": shot.to_string_lossy()}],
+        })];
+        let (turns, sources) = read_with_media(&records);
+        assert_eq!(turns.len(), 1);
+        let Turn::You { text, media, .. } = &turns[0] else { panic!("expected You turn") };
+        assert_eq!(text, "");
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].kind, MediaKind::Photo);
+        assert!(!media[0].id.is_empty());
+        assert_eq!(sources, vec![media::MediaSource::File { id: media[0].id.clone(), path: shot }]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

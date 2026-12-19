@@ -9,6 +9,7 @@ import 'package:redil/screens/mention_list.dart';
 import 'package:redil/screens/question_block.dart';
 import 'package:redil/state/app_state.dart';
 import 'package:redil/state/goal_conversation.dart';
+import 'package:redil/state/media.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -130,11 +131,19 @@ final class _Calls {
   final agents = <String>[];
   final terminals = <String>[];
   final posts = <_Posted>[];
+  final media = <List<Attachment>>[];
   final resumed = <String>[];
   final marked = <int>[];
 }
 
-Widget _view(AppState state, _Calls calls, {DateTime? read, String? asked}) => MaterialApp(
+Widget _view(
+  AppState state,
+  _Calls calls, {
+  DateTime? read,
+  String? asked,
+  Future<List<Attachment>?> Function(BuildContext, List<Attachment>)? pickMedia,
+}) =>
+    MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
       home: Material(
@@ -151,8 +160,10 @@ Widget _view(AppState state, _Calls calls, {DateTime? read, String? asked}) => M
           onUnwatch: (_) {},
           onPost: (channel, text, {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) {
             calls.posts.add((text: text, thread: thread, resume: resume, agrees: agrees, hardline: hardline));
+            calls.media.add(media);
             return true;
           },
+          pickMedia: pickMedia ?? (_, _) async => null,
           onResume: (_, task) {
             calls.resumed.add(task);
             return true;
@@ -580,5 +591,35 @@ void main() {
 
       expect(calls.back, 1);
     });
+  });
+
+  testWidgets('image-only reply in a goal sends without text', (tester) async {
+    phone(tester);
+    final calls = _Calls();
+    final photo = Attachment(
+      id: 'a' * 64,
+      ext: 'jpg',
+      kind: MediaKind.photo,
+      size: 4,
+      read: () async => Uint8List.fromList([1, 2, 3, 4]),
+      preview: MediaPreview(bytes: Uint8List(0), width: 10, height: 10),
+    );
+    await tester.pumpWidget(_view(_state(), calls, pickMedia: (_, _) async => [photo]));
+    await tester.pumpAndSettle();
+
+    final box = find.byType(TextField);
+    final rect = tester.getRect(box);
+    await tester.dragFrom(rect.centerRight - const Offset(10, 0), const Offset(-80, 0));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.bySemanticsLabel('Attach media or files'));
+    await _tap(tester, _text('Media'));
+
+    expect(find.bySemanticsLabel('Remove photo'), findsOneWidget);
+    await _tap(tester, find.bySemanticsLabel('Send the reply'));
+
+    expect(calls.posts, hasLength(1));
+    expect(calls.posts.single.text, isEmpty);
+    expect(calls.media.single, [photo]);
+    expect(find.bySemanticsLabel('Remove photo'), findsNothing);
   });
 }

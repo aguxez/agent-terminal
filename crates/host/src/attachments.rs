@@ -34,13 +34,13 @@ pub fn attached(uploads: &Uploads, media: &[String], files: &[SentFile]) -> Resu
 }
 
 /// The text the composer should still hold after Enter. A caption is what
-/// the phone typed; a message with files and no caption holds their hint
-/// lines, since a file rides in the text.
+/// the phone typed; a message with videos or files and no caption holds their
+/// hint lines, since they ride in the text.
 pub fn unsent_text(text: &str, attached: &[Attached]) -> String {
     if !text.trim().is_empty() {
         return text.to_owned();
     }
-    attached.iter().filter(|item| item.kind == MediaKind::File).map(media::hint).collect::<Vec<_>>().join("\n")
+    attached.iter().filter(|item| item.kind != MediaKind::Photo).map(media::hint).collect::<Vec<_>>().join("\n")
 }
 
 /// The media of a sent message, with the ids the uploads are named by.
@@ -147,8 +147,10 @@ mod tests {
             file: Some(FileInfo { name: "a.log".into(), bytes: 3 }),
         };
         let photo = Attached { path: "/u/b.jpg".into(), kind: MediaKind::Photo, file: None };
+        let video = Attached { path: "/u/c.mp4".into(), kind: MediaKind::Video, file: None };
         assert_eq!(unsent_text("", std::slice::from_ref(&log)), "[File \"a.log\" (3 bytes) attached at: /u/a.log]");
         assert_eq!(unsent_text("", &[photo.clone(), log.clone()]), "[File \"a.log\" (3 bytes) attached at: /u/a.log]");
+        assert_eq!(unsent_text("", std::slice::from_ref(&video)), "[Video attached at: /u/c.mp4]");
         assert_eq!(unsent_text(" look ", std::slice::from_ref(&log)), " look ");
         assert_eq!(unsent_text("", std::slice::from_ref(&photo)), "", "a photo is held as its token, not text");
     }

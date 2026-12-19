@@ -132,6 +132,16 @@ fn native_photos_live_above_the_composer_until_sent() {
     let screen = fixture("photo-sent");
     assert_eq!(Antigravity.unsent(&view(&screen), ""), Some(false));
     assert_eq!(Antigravity.unsent(&view(&screen), "Reply with only IMAGE_OK. No tools."), Some(false));
+
+    let queued_media = "\
+⡿  Working...
+▸ (attached media) (alt+m to send immediately)
+────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────
+  Press up to edit queued messages                         auto · Gemini Neon · medium";
+    assert_eq!(Antigravity.unsent(&view(queued_media), ""), Some(false));
+    assert_eq!(Antigravity.composer_empty(&view(queued_media)), Some(true));
 }
 
 #[test]

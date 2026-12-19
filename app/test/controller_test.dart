@@ -814,6 +814,85 @@ void main() {
       await _close(controller, gw, native);
     });
 
+    test('image-only prompt applies, settles on queued or stored turn, and rolls back on failure', () async {
+      final (controller, gw, native) = await _live();
+      gw.uploadFor = (chunk) => [_received(chunk)];
+      final photo = _photo(8);
+
+      expect(controller.sendMedia('w1:p1', '', [photo]), isTrue);
+      expect(controller.state.pending['w1:p1'], hasLength(1));
+      expect(controller.state.pending['w1:p1']!.single.text, isEmpty);
+      expect(controller.state.pending['w1:p1']!.single.media, [photo]);
+
+      await _until(() => gw.received.whereType<SendMsg>().length == 1);
+      final sent = gw.received.whereType<SendMsg>().single;
+      expect(sent.text, isEmpty);
+      expect(sent.media, [photo.name]);
+
+      // Settles when a queued turn arrives with the same media and empty text.
+      gw.push(
+        '{"type":"turns","pane":"w1:p1","from":0,"turns":['
+        '{"kind":"you","text":"","answered":false,"queued":true,"media":[{"id":"${photo.id}","kind":"photo"}]}'
+        ']}',
+      );
+      await _until(() => controller.state.pending['w1:p1'] == null);
+
+      // Rolls back via deletePrompt on SendFailedMsg.
+      expect(controller.sendMedia('w1:p1', '', [photo]), isTrue);
+      await _until(() => gw.received.whereType<SendMsg>().length == 2);
+      final req = gw.received.whereType<SendMsg>().last.request;
+      gw.push('{"type":"send_failed","pane":"w1:p1","request":$req,"reason":"no enter"}');
+      await _until(() => controller.state.pending['w1:p1']?.single.delivery == Delivery.failed);
+      controller.deletePrompt(controller.state.pending['w1:p1']!.single);
+      expect(controller.state.pending['w1:p1'], isNull);
+
+      await _close(controller, gw, native);
+    });
+
+    test('image-only goal post applies, settles when unacked in log, and rolls back on failure', () async {
+      final (controller, gw, native) = await _live();
+      gw.uploadFor = (chunk) => [_received(chunk)];
+      final photo = _photo(12);
+
+      expect(controller.post('nails', '', thread: '23', media: [photo]), isTrue);
+      expect(controller.state.pendingPosts('nails'), hasLength(1));
+      expect(controller.state.pendingPosts('nails').single.text, isEmpty);
+      expect(controller.state.pendingPosts('nails').single.media, [photo]);
+
+      await _until(() => gw.received.whereType<PostMsg>().length == 1);
+      final postMsg = gw.received.whereType<PostMsg>().single;
+      expect(postMsg.text, isEmpty);
+      expect(postMsg.media, [photo.name]);
+
+      // Drop link before Posted arrives so the mutation becomes unconfirmed,
+      // then settle from the channel log carrying the image-only message.
+      await gw.dropConnections();
+      await _until(
+        () => controller.state.pendingPosts('nails').single.delivery == Delivery.unconfirmed,
+        ms: 8000,
+      );
+      await _until(() => controller.state.connection == Connection.live, ms: 8000);
+
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      gw.push(
+        '{"type":"channel","channel":"nails","from":0,"start":0,"entries":['
+        '{"kind":"message","id":"99","by":{"kind":"you"},"at":$now,"text":"","thread":"23","media":[{"id":"${photo.id}","kind":"photo"}]}'
+        ']}',
+      );
+      await _until(() => controller.state.pendingPosts('nails').isEmpty);
+
+      // Rolls back on PostFailedMsg + deletePost.
+      expect(controller.post('nails', '', thread: '23', media: [photo]), isTrue);
+      await _until(() => gw.received.whereType<PostMsg>().length == 2);
+      final req = gw.received.whereType<PostMsg>().last.request;
+      gw.push('{"type":"post_failed","request":$req,"reason":"rejected"}');
+      await _until(() => controller.state.pendingPosts('nails').single.delivery == Delivery.failed);
+      controller.deletePost(controller.state.pendingPosts('nails').single);
+      expect(controller.state.pendingPosts('nails'), isEmpty);
+
+      await _close(controller, gw, native);
+    });
+
     test('reconnected during an in-flight disk read does not duplicate FetchPreview or corrupt chunks', () async {
       final gate = Completer<MediaPreview?>();
       var reads = 0;

@@ -1466,6 +1466,7 @@ final class AppController extends ChangeNotifier {
         final bytes = await item.read();
         if (!identical(gateway, _gateway)) return;
         await _upload(item.name, bytes, (acked) {
+          if (total == 0) return;
           _update(updatePending(_state, id, (p) => p.withUploaded((before + acked) / total)));
         }, file: item.kind == MediaKind.file);
         done += item.size;
