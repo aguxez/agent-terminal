@@ -1,11 +1,20 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::collections::HashSet;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use at_harness::{media, process, tool, transcript, PaneView};
 use at_proto::{Media, MediaKind, Turn};
 use serde_json::Value;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
+
+const HYDRATED_CACHE_LIMIT: usize = 16;
+
+type HydratedEntry = ((u64, SystemTime), Arc<Vec<Value>>, Arc<Vec<Value>>);
+
+static HYDRATED_CACHE: OnceLock<Mutex<HashMap<PathBuf, HydratedEntry>>> = OnceLock::new();
 
 fn log_path(home: &Path, session: &str) -> Option<PathBuf> {
     if session.len() != 36 || !session.bytes().enumerate().all(|(at, byte)| {
@@ -24,7 +33,7 @@ pub(crate) fn turns_with_media(view: &PaneView) -> Option<(Vec<Turn>, Vec<media:
     let records = match std::fs::metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some((Vec::new(), Vec::new())),
         Err(_) => return None,
-        Ok(_) => transcript::records(&path)?,
+        Ok(_) => load_records(&path)?,
     };
     let (mut turns, mut sources) = read_with_media(&records);
     for text in super::composer::queued(view.screen) {
@@ -88,6 +97,126 @@ fn root_session(home: &Path, session: &str) -> Option<String> {
         current = parent;
     }
     None
+}
+
+/// Read `transcript.jsonl` through the shared bounded tail cache, hydrating any
+/// rendered records whose fields were truncated from `transcript_full.jsonl`.
+/// Falls back to `transcript.jsonl` when `transcript_full.jsonl` is absent or
+/// still catching up.
+fn load_records(path: &Path) -> Option<Arc<Vec<Value>>> {
+    let compact = transcript::records(path)?;
+    let needed = truncated_steps(&compact);
+    if needed.is_empty() {
+        return Some(compact);
+    }
+    let full_path = path.with_file_name("transcript_full.jsonl");
+    let Ok(full_meta) = std::fs::metadata(&full_path) else {
+        return Some(compact);
+    };
+    let Ok(full_mtime) = full_meta.modified() else {
+        return Some(compact);
+    };
+    let full_key = (full_meta.len(), full_mtime);
+    let cache = HYDRATED_CACHE.get_or_init(Default::default);
+    if let Ok(guard) = cache.lock() {
+        if let Some((seen_full, seen_compact, hydrated)) = guard.get(path) {
+            if *seen_full == full_key && Arc::ptr_eq(seen_compact, &compact) {
+                return Some(Arc::clone(hydrated));
+            }
+        }
+    }
+    let hydrated = Arc::new(hydrate_from_full(&compact, &needed, &full_path));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= HYDRATED_CACHE_LIMIT && !guard.contains_key(path) {
+            guard.clear();
+        }
+        guard.insert(path.to_owned(), (full_key, Arc::clone(&compact), Arc::clone(&hydrated)));
+    }
+    Some(hydrated)
+}
+
+fn has_truncated_field(record: &Value, names: &[&str]) -> bool {
+    record
+        .get("truncated_fields")
+        .and_then(Value::as_array)
+        .is_some_and(|fields| fields.iter().any(|field| field.as_str().is_some_and(|name| names.contains(&name))))
+}
+
+fn needs_hydration(record: &Value, kind: Option<&str>, answering: bool) -> bool {
+    match kind {
+        Some("USER_INPUT") if record.get("source").and_then(Value::as_str) == Some("USER_EXPLICIT") => {
+            has_truncated_field(record, &["content"])
+        }
+        Some("PLANNER_RESPONSE") => has_truncated_field(record, &["content", "tool_calls"]),
+        Some("ERROR_MESSAGE") => has_truncated_field(record, &["content"]),
+        Some("GENERIC") if answering => has_truncated_field(record, &["content"]),
+        _ => false,
+    }
+}
+
+fn truncated_steps(records: &[Value]) -> HashSet<u64> {
+    let mut steps = HashSet::new();
+    let mut answering = false;
+    for record in records {
+        let kind = record.get("type").and_then(Value::as_str);
+        if needs_hydration(record, kind, answering) {
+            if let Some(step) = record.get("step_index").and_then(Value::as_u64) {
+                steps.insert(step);
+            }
+        }
+        match kind {
+            Some("PLANNER_RESPONSE") => {
+                if let Some(calls) = record.get("tool_calls").and_then(Value::as_array) {
+                    for call in calls {
+                        if let Some(name) = call.get("name").and_then(Value::as_str) {
+                            answering = name == "ask_question";
+                        }
+                    }
+                }
+            }
+            Some("GENERIC") if answering => answering = false,
+            _ => {}
+        }
+    }
+    steps
+}
+
+fn hydrate_from_full(compact: &[Value], needed: &HashSet<u64>, full_path: &Path) -> Vec<Value> {
+    let Ok(file) = File::open(full_path) else {
+        return compact.to_vec();
+    };
+    let mut reader = BufReader::new(file);
+    let mut by_step = HashMap::with_capacity(needed.len());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(step) = record.get("step_index").and_then(Value::as_u64) else {
+            continue;
+        };
+        if needed.contains(&step) {
+            by_step.insert(step, record);
+            if by_step.len() == needed.len() {
+                break;
+            }
+        }
+    }
+    compact
+        .iter()
+        .map(|record| {
+            record
+                .get("step_index")
+                .and_then(Value::as_u64)
+                .and_then(|step| by_step.remove(&step))
+                .unwrap_or_else(|| record.clone())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -296,6 +425,124 @@ mod tests {
         assert_eq!(media[0].kind, MediaKind::Photo);
         assert!(!media[0].id.is_empty());
         assert_eq!(sources, vec![media::MediaSource::File { id: media[0].id.clone(), path: shot }]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncated_planner_and_user_records_hydrate_from_transcript_full() {
+        let dir = std::env::temp_dir().join(format!("at-agy-hydrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let compact_path = dir.join("transcript.jsonl");
+        let full_path = dir.join("transcript_full.jsonl");
+
+        let full_user = "First half of prompt\nMIDDLE_SENTENCE_FROM_FULL\nSecond half of prompt";
+        let full_reply = "Start of reply\nMIDDLE_REPLY_FROM_FULL\nEnd of reply";
+        let compact_records = [
+            serde_json::json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-20T10:00:00Z",
+                "content": "<USER_REQUEST>\nFirst half of prompt\n<truncated 100 bytes>\nSecond half of prompt\n</USER_REQUEST>",
+                "truncated_fields": ["content"]
+            }),
+            serde_json::json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Start of reply\n<truncated 200 bytes>\nEnd of reply",
+                "truncated_fields": ["content"]
+            }),
+        ];
+        let full_records = [
+            serde_json::json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-20T10:00:00Z",
+                "content": format!("<USER_REQUEST>\n{full_user}\n</USER_REQUEST>")
+            }),
+            serde_json::json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": full_reply
+            }),
+        ];
+        let to_jsonl = |items: &[Value]| items.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n";
+        std::fs::write(&compact_path, to_jsonl(&compact_records)).expect("write compact");
+        std::fs::write(&full_path, format!("{}{}", to_jsonl(&full_records), "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"content\":\"unterminated")).expect("write full");
+
+        let hydrated = load_records(&compact_path).expect("load hydrated");
+        let turns = read(&hydrated);
+        assert!(matches!(&turns[0], Turn::You { text, .. } if text == full_user));
+        assert!(matches!(&turns[1], Turn::Agent { text, complete: true, .. } if text == full_reply));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_transcript_full_falls_back_to_compact_transcript() {
+        let dir = std::env::temp_dir().join(format!("at-agy-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let compact_path = dir.join("transcript.jsonl");
+        let compact = serde_json::json!({
+            "step_index": 0,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "Start\n<truncated 50 bytes>\nEnd",
+            "truncated_fields": ["content"]
+        });
+        std::fs::write(&compact_path, format!("{compact}\n")).expect("write compact");
+
+        let loaded = load_records(&compact_path).expect("fallback load");
+        let turns = read(&loaded);
+        assert!(matches!(&turns[0], Turn::Agent { text, .. } if text.contains("<truncated 50 bytes>")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_rendered_truncated_fields_do_not_require_hydration() {
+        let dir = std::env::temp_dir().join(format!("at-agy-skip-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let compact_path = dir.join("transcript.jsonl");
+        let full_path = dir.join("transcript_full.jsonl");
+
+        let compact_records = [
+            serde_json::json!({
+                "step_index": 0,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Short reply",
+                "thinking": "<truncated 500 bytes>",
+                "truncated_fields": ["thinking"]
+            }),
+            serde_json::json!({
+                "step_index": 1,
+                "source": "SYSTEM",
+                "type": "GENERIC",
+                "content": "<truncated 1000 bytes>",
+                "truncated_fields": ["content"]
+            }),
+        ];
+        assert!(truncated_steps(&compact_records).is_empty());
+
+        let to_jsonl = |items: &[Value]| items.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n";
+        std::fs::write(&compact_path, to_jsonl(&compact_records)).expect("write compact");
+        // If transcript_full.jsonl were read and used, step 0 would change to "WRONG_REPLY".
+        std::fs::write(&full_path, "{\"step_index\":0,\"type\":\"PLANNER_RESPONSE\",\"content\":\"WRONG_REPLY\"}\n").expect("write full");
+
+        let loaded = load_records(&compact_path).expect("load");
+        let turns = read(&loaded);
+        assert!(matches!(&turns[0], Turn::Agent { text, .. } if text == "Short reply"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
