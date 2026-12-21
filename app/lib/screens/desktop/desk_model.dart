@@ -168,8 +168,8 @@ final class DeskSearchEntry {
   final String? shortcutKeys;
 
   /// What choosing it does: `workspace:<id>`, `goal:<workspace>:<goal>`,
-  /// `terminal:<pane>`, or one of `next`, `terminal`, `rail`, `settings` and
-  /// `keys`.
+  /// `terminal:<pane>`, or one of `next`, `terminal`, `new-workspace`, `rail`,
+  /// `settings` and `keys`.
   final String actionId;
 }
 
@@ -237,6 +237,7 @@ List<DeskSearchEntry> deskBuildSearchEntries(AppState state, {required bool rail
       shortcutKeys: 'T',
       actionId: 'terminal',
     ),
+    const DeskSearchEntry(group: DeskSearchGroup.actions, title: 'New workspace', actionId: 'new-workspace'),
     DeskSearchEntry(
       group: DeskSearchGroup.actions,
       title: railCollapsed ? 'Expand the rail' : 'Collapse the rail',

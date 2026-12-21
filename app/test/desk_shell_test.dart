@@ -19,6 +19,7 @@ import 'package:redil/screens/desktop/desk_rail.dart';
 import 'package:redil/screens/desktop/desk_shell.dart';
 import 'package:redil/screens/goal_view.dart';
 import 'package:redil/screens/home.dart';
+import 'package:redil/screens/home_menu.dart';
 import 'package:redil/screens/terminal.dart';
 import 'package:redil/screens/workspace_menu.dart';
 import 'package:redil/screens/workspace_view.dart';
@@ -418,5 +419,36 @@ void main() {
     expect((drawn.pane, drawn.view, drawn.turns, drawn.pending), ('w1:p1', 'zen', 1, 0));
     expect(diag.inState!(drawn.pane), (turns: 1, pending: 0));
     await diag.close();
+  });
+
+  testWidgets('Ctrl K New workspace opens the form and selects the created workspace', (tester) async {
+    final desk = await _start(tester);
+    await desk.control(LogicalKeyboardKey.keyK);
+    expect(find.byType(DeskPalette), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'new workspace');
+    await desk.settle();
+    await desk.key(LogicalKeyboardKey.enter);
+    expect(find.byType(DeskPalette), findsNothing);
+    expect(find.byType(HomeMenu), findsOneWidget);
+    expect(find.text('Create workspace'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).first, '~/workspace/agent-lab');
+    await desk.settle();
+    await desk.tap(find.text('Create workspace'));
+
+    final sent = desk.gateway.received.whereType<CreateWorkspaceMsg>().single;
+    expect(sent.cwd, '~/workspace/agent-lab');
+
+    desk.gateway.push(_fleet([
+      _workspace('w1', 'nails', [_goal('23', 'Reminder email', askedAt: 1795340200), _goal('24', 'Newsletter')]),
+      _workspace('w2', 'shop', [_goal('30', 'Checkout', askedAt: 1795340300)]),
+      _workspace('w3', 'agent-lab', const []),
+    ]));
+    desk.gateway.push(jsonEncode({'type': 'workspace_created', 'request': sent.request, 'workspace': 'w3'}));
+    await desk.settle();
+
+    expect(find.byType(HomeMenu), findsNothing);
+    expect(desk.canvas, 'w3');
+    expect((await desk.settings.read()).deskWorkspace, 'w3');
   });
 }

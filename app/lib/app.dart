@@ -526,6 +526,7 @@ class _RedilAppState extends State<RedilApp> with FrameSafeState<RedilApp> {
           _controller.noteOpened(pane);
           _desk.open(DeskTerminalPane(paneId: pane.id, since: since), pointer: pointer);
         },
+        onNewWorkspace: () => unawaited(_openHomeMenu(startAt: 2)),
         onPairAgain: () => _desk.open(const DeskConnectPane(lost: true), pointer: true),
       );
 
@@ -1079,7 +1080,7 @@ class _RedilAppState extends State<RedilApp> with FrameSafeState<RedilApp> {
 
   /// Holding empty space on Home: the session's own options, for now only
   /// New workspace. It closes onto Home, not into the new shell (decision AA).
-  Future<void> _openHomeMenu() async {
+  Future<void> _openHomeMenu({int startAt = 1}) async {
     _controller.clearCreation();
     final made = await atSheet<String>(
       context: _navigator.currentContext!,
@@ -1093,12 +1094,18 @@ class _RedilAppState extends State<RedilApp> with FrameSafeState<RedilApp> {
           state: _controller.state,
           folders: recentFolders(_controller.state),
           onCreate: _controller.createWorkspace,
+          startAt: startAt,
         ),
       ),
     );
     if (_controller.state.creation is! CreateSent) _controller.clearCreation();
     if (made == null || !mounted) return;
-    await _light(made);
+    if (_onDesk) {
+      _desk.select(made);
+      unawaited(_controller.setDeskWorkspace(made));
+    } else {
+      await _light(made);
+    }
   }
 
   void _returnHome() {

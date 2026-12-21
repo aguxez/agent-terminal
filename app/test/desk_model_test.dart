@@ -107,10 +107,10 @@ void main() {
     final entries = deskBuildSearchEntries(state, railCollapsed: true, askCount: 1);
     expect(
       [for (final e in entries) e.actionId],
-      ['workspace:a', 'goal:a:1', 'next', 'terminal', 'rail', 'settings', 'keys'],
+      ['workspace:a', 'goal:a:1', 'next', 'terminal', 'new-workspace', 'rail', 'settings', 'keys'],
     );
     expect(entries.first.status, DeskSearchStatus.needsYou);
-    expect(entries[4].title, 'Expand the rail');
+    expect(entries[5].title, 'Expand the rail');
     expect(deskBuildSearchEntries(state, railCollapsed: false, askCount: 0).map((e) => e.actionId), isNot(contains('next')));
   });
 

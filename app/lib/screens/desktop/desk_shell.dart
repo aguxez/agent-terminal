@@ -116,6 +116,7 @@ class DeskShell extends StatefulWidget {
     required this.onPaneWidth,
     required this.onWorkspaceSelected,
     required this.onOpenTerminal,
+    required this.onNewWorkspace,
     required this.onPairAgain,
     super.key,
   });
@@ -140,6 +141,7 @@ class DeskShell extends StatefulWidget {
 
   /// A terminal in the pane; the app marks the agent as seen on the way.
   final void Function(Pane pane, {required bool pointer}) onOpenTerminal;
+  final VoidCallback onNewWorkspace;
   final VoidCallback onPairAgain;
 
   @override
@@ -263,6 +265,8 @@ class _DeskShellState extends State<DeskShell> with FrameSafeState<DeskShell> {
         _nextNeed(pointer: false);
       case ['terminal']:
         _openTerminal(pointer: false);
+      case ['new-workspace']:
+        widget.onNewWorkspace();
       case ['rail']:
         _toggleRail();
       case ['settings']:

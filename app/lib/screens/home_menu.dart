@@ -116,10 +116,10 @@ class _HomeMenuState extends State<HomeMenu> {
     final size = MediaQuery.sizeOf(context);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     return PopScope(
-      // Back on the form returns to the menu; on the menu it closes.
-      canPop: _level == 1 && !_sending,
+      // Back on the form returns to the menu unless opened directly on the form.
+      canPop: (widget.startAt == 2 || _level == 1) && !_sending,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _level == 2 && !_sending) setState(() => _level = 1);
+        if (!didPop && widget.startAt == 1 && _level == 2 && !_sending) setState(() => _level = 1);
       },
       child: Padding(
         padding: EdgeInsets.only(bottom: keyboard),
@@ -175,9 +175,11 @@ class _HomeMenuState extends State<HomeMenu> {
                   children: [
                     Semantics(
                       button: true,
-                      label: 'Back to Home menu',
+                      label: widget.startAt == 2 ? 'Close' : 'Back to Home menu',
                       child: Pressable(
-                        onTap: sending ? null : () => setState(() => _level = 1),
+                        onTap: sending
+                            ? null
+                            : () => widget.startAt == 2 ? Navigator.of(context).pop() : setState(() => _level = 1),
                         child: SizedBox(
                           width: AtSizes.hit,
                           height: AtSizes.hit,

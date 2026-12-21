@@ -376,6 +376,72 @@ void main() {
       expect(find.byType(HomeMenu), findsNothing);
       expect(result, 'w9');
     });
+
+    testWidgets('startAt 2 closes the sheet on back tap instead of switching to level 1', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => Material(
+            color: AtColors.bg,
+            child: GestureDetector(
+              key: const ValueKey('open'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => showModalBottomSheet<String>(
+                context: context,
+                backgroundColor: const Color(0x00000000),
+                isScrollControlled: true,
+                builder: (_) => HomeMenu(
+                  state: _state(),
+                  folders: const [],
+                  onCreate: (_, _) {},
+                  startAt: 2,
+                ),
+              ),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.byKey(const ValueKey('open')));
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeMenu), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeMenu), findsNothing);
+    });
+
+    testWidgets('startAt 2 does not close while CreateSent', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => Material(
+            color: AtColors.bg,
+            child: GestureDetector(
+              key: const ValueKey('open'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => showModalBottomSheet<String>(
+                context: context,
+                backgroundColor: const Color(0x00000000),
+                isScrollControlled: true,
+                builder: (_) => HomeMenu(
+                  state: _state(creation: const CreateSent(request: 1)),
+                  folders: const [],
+                  onCreate: (_, _) {},
+                  startAt: 2,
+                ),
+              ),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.byKey(const ValueKey('open')));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeMenu), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeMenu), findsOneWidget);
+    });
   });
 
   group('create state', () {
