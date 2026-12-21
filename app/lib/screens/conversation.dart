@@ -524,13 +524,13 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
   }
 
   /// The log with `new below ↓` over its foot while there is more below.
-  Widget withNewBelow(Widget logView) => Stack(
+  Widget withNewBelow(Widget logView, {double bottomOffset = 12}) => Stack(
     children: [
       Positioned.fill(child: logView),
       Align(
         alignment: Alignment.bottomCenter,
         child: Padding(
-          padding: const EdgeInsets.only(bottom: 12),
+          padding: EdgeInsets.only(bottom: bottomOffset),
           child: _RiseOut(
             shown: newBelow,
             child: Pressable(

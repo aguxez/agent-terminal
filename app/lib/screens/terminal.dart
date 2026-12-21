@@ -45,6 +45,10 @@ import 'receiver_line.dart';
 import 'slash_list.dart';
 import 'switcher_layer.dart';
 import 'two_fingers.dart';
+import 'zen_status_accessory.dart';
+import 'zen_status_model.dart';
+
+export 'zen_status_model.dart' show workingClock;
 
 final _sentCommand = RegExp(r'^/(\S+)');
 
@@ -258,9 +262,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   double _trayDrag = 0;
   bool _trayArmed = false;
   bool _hinted = false;
-
-  /// Decisions X, BA: the background strip starts folded to its counts.
-  bool _subsOpen = false;
 
   /// Decision AF: dictation in the box — the listening row, its clock and
   /// wave, the words landing — shared with a goal's box.
@@ -906,7 +907,38 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                     Expanded(
                       child: Listener(
                         onPointerDown: (_) => setAttach(false),
-                        child: withNewBelow(_view == TerminalView.raw ? _raw(pane) : _zen(pane)),
+                        child: _view == TerminalView.raw
+                            ? withNewBelow(_raw(pane))
+                            : Builder(
+                                builder: (context) {
+                                  final statusData = ZenStatusData.from(
+                                    agentName: _agentName(pane),
+                                    agentStatus: agent?.status,
+                                    connection: widget.state.connection,
+                                    hasTurns: hasTurns(widget.state, pane.id),
+                                    working: widget.state.working[pane.id],
+                                    subagents: widget.state.subagents[pane.id],
+                                    processes: widget.state.processes[pane.id],
+                                    question: _question(pane, agent),
+                                  );
+                                  return Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      withNewBelow(
+                                        _zen(pane),
+                                        bottomOffset: statusData.visible ? 68 : 12,
+                                      ),
+                                      ZenStatusAccessory(
+                                        data: statusData,
+                                        onAnswer: (answer) {
+                                          _dropCatchUp();
+                                          widget.onAnswer(answer);
+                                        },
+                                      ),
+                                    ],
+                                  );
+                                },
+                              ),
                       ),
                     ),
                     ConstrainedBox(
@@ -1131,13 +1163,24 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final first = _centerTurn ?? 0;
     centerAnchor = '$first';
     if (!_since) openInPlace();
+    final paneAgent = pane.agent;
+    final accessoryVisible = ZenStatusData.from(
+      agentName: _agentName(pane),
+      agentStatus: paneAgent?.status,
+      connection: widget.state.connection,
+      hasTurns: hasTurns(widget.state, pane.id),
+      working: widget.state.working[pane.id],
+      subagents: widget.state.subagents[pane.id],
+      processes: widget.state.processes[pane.id],
+      question: _question(pane, paneAgent),
+    ).visible;
     final list = LazyLog(
       controller: log,
-      padding: const EdgeInsets.fromLTRB(
+      padding: EdgeInsets.fromLTRB(
         AtSpace.edgeSheet,
         4,
         AtSpace.edgeSheet,
-        20,
+        accessoryVisible ? 44 : 20,
       ),
       count: rows.length + pending.length,
       center: math.min(firstRowFrom(rows, first), rows.length),
@@ -1327,7 +1370,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     }
 
     final question = _question(pane, agent);
-    if (question != null) {
+    final isSimpleApprove = question != null &&
+        question.kind is ApproveQuestion &&
+        (question.kind as ApproveQuestion).more.isEmpty;
+    if (question != null && !isSimpleApprove) {
       void answer(Answer answer) {
         _dropCatchUp();
         widget.onAnswer(answer);
@@ -1448,30 +1494,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               ),
             ],
           ));
-    final subagents = trouble ? null : widget.state.subagents[pane.id];
-    final processes = trouble ? null : widget.state.processes[pane.id];
-    final background = subagents != null || processes != null;
     return _footWith(
-      lead: _connectionLine() ?? (working || background
-          ? Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (background)
-                  _BackgroundStrip(
-                    subagents: subagents,
-                    processes: processes,
-                    open: _subsOpen,
-                    onToggle: () => setState(() => _subsOpen = !_subsOpen),
-                  ),
-                if (working)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 10, AtSpace.edgeInput, 0),
-                    child: _WorkingLine(name: name, working: widget.state.working[pane.id]),
-                  ),
-              ],
-            )
-          : null),
+      lead: _connectionLine(),
       input: composer,
     );
   }
@@ -1725,280 +1749,6 @@ class _GoalChip extends StatelessWidget {
       ),
     ),
   );
-}
-
-/// Decisions X, BA: the agent's subagents and the shell commands it left
-/// running, at the top of the zen foot. Folded it says only how many of each
-/// run (one activity could not say whose it is); open, one row per subagent
-/// with its task, then one per process with its command, each with its clock
-/// and what it is doing.
-class _BackgroundStrip extends StatelessWidget {
-  const _BackgroundStrip({required this.subagents, required this.processes, required this.open, required this.onToggle});
-
-  final Subagents? subagents;
-  final Processes? processes;
-  final bool open;
-  final VoidCallback onToggle;
-
-  @override
-  Widget build(BuildContext context) {
-    final subagents = this.subagents;
-    final processes = this.processes;
-    final counts = [
-      if (subagents != null) subagentCount(subagents.live),
-      if (processes != null) processCount(processes.live),
-    ];
-    final rows = <Widget>[
-      // Keyed by what it runs, so a row keeps its own clock's room.
-      ...?subagents?.shown.map((s) => _SubagentRow(s, key: ValueKey('subagent ${s.goal}'))),
-      ...?processes?.shown.map((p) => _ProcessRow(p, key: ValueKey('process ${p.command}'))),
-    ];
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: AtColors.paper,
-        border: Border(bottom: BorderSide(color: AtColors.line)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Semantics(
-            button: true,
-            expanded: open,
-            label: '${counts.join(' and ')} running',
-            onTap: rows.isEmpty ? null : onToggle,
-            excludeSemantics: true,
-            child: Pressable(
-              onTap: rows.isEmpty ? null : onToggle,
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 40),
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Row(
-                  children: [
-                    StatusDot(color: AtColors.stWorking),
-                    const SizedBox(width: 8),
-                    Expanded(child: Lbl(counts.join(' · '), color: AtColors.ink)),
-                    if (rows.isNotEmpty)
-                      AnimatedRotation(
-                        turns: open ? 0.5 : 0,
-                        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFade,
-                        curve: AtMotion.easeOut,
-                        child: Glyph(GlyphShape.chevronDown, size: 14, color: AtColors.mu),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (open && rows.isNotEmpty)
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: math.max(0, (MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom) * 0.34),
-              ),
-              child: ListView.separated(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-                itemCount: rows.length,
-                separatorBuilder: (_, _) => ColoredBox(color: AtColors.line, child: SizedBox(height: 1)),
-                itemBuilder: (_, i) => rows[i],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SubagentRow extends StatelessWidget {
-  const _SubagentRow(this.subagent, {super.key});
-
-  final Subagent subagent;
-
-  @override
-  Widget build(BuildContext context) => _StripRow(
-        title: Text(
-          subagent.goal,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: AtText.body.copyWith(fontSize: 14, height: 1.35),
-        ),
-        elapsed: subagent.elapsed,
-        activity: subagent.activity,
-      );
-}
-
-/// A process's command is code, so it reads in mono like a code tile.
-class _ProcessRow extends StatelessWidget {
-  const _ProcessRow(this.process, {super.key});
-
-  final BackgroundProcess process;
-
-  @override
-  Widget build(BuildContext context) => _StripRow(
-        title: Text(
-          process.command,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: AtText.mono.copyWith(color: AtColors.ink),
-        ),
-        elapsed: process.elapsed,
-        activity: process.activity,
-      );
-}
-
-class _StripRow extends StatelessWidget {
-  const _StripRow({required this.title, required this.elapsed, required this.activity});
-
-  final Widget title;
-  final int? elapsed;
-  final String? activity;
-
-  @override
-  Widget build(BuildContext context) {
-    final elapsed = this.elapsed;
-    final activity = this.activity;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: StatusDot(color: AtColors.stWorking),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: title),
-                    if (elapsed != null) ...[
-                      const SizedBox(width: 10),
-                      _RowClock(workingClock(elapsed)),
-                    ],
-                  ],
-                ),
-                if (activity != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Lbl('↳ $activity'),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// A strip row's clock. It keeps the widest room it has taken: `1m 10s` back
-/// to `2m 0s` would otherwise rewrap the words beside it once a minute.
-class _RowClock extends StatefulWidget {
-  const _RowClock(this.words);
-
-  final String words;
-
-  @override
-  State<_RowClock> createState() => _RowClockState();
-}
-
-class _RowClockState extends State<_RowClock> {
-  var _widest = 0.0;
-
-  @override
-  Widget build(BuildContext context) {
-    _widest = math.max(_widest, lineWidth(context, widget.words, AtText.label).ceilToDouble());
-    return ConstrainedBox(
-      constraints: BoxConstraints(minWidth: _widest),
-      child: Lbl(widget.words, align: TextAlign.right),
-    );
-  }
-}
-
-/// The harness's status bar, calmed: its word, the turn's clock counting each
-/// second on the phone, and its extras. No spinner; only the seconds change.
-class _WorkingLine extends StatefulWidget {
-  const _WorkingLine({required this.name, required this.working});
-
-  final String name;
-
-  /// Null until the host's first read of the bar: the line still says working.
-  final Working? working;
-
-  @override
-  State<_WorkingLine> createState() => _WorkingLineState();
-}
-
-class _WorkingLineState extends State<_WorkingLine> {
-  Timer? _tick;
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (widget.working?.busy.elapsed != null) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final working = widget.working;
-    final elapsed = working?.elapsedAt(DateTime.now());
-    final extras = working?.busy.extras ?? const <String>[];
-    return Semantics(
-      label: '${widget.name} is working',
-      excludeSemantics: true,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2),
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final clock = elapsed == null ? null : workingClock(elapsed);
-            // The dot, the two gaps beside the clock and the one before the extras.
-            final held = clock == null
-                ? 28.0
-                : 44 + lineWidth(context, '·', AtText.label) + lineWidth(context, clock, AtText.label);
-            return Row(
-              children: [
-                StatusDot(color: AtColors.stWorking),
-                const SizedBox(width: 8),
-                // The harness's own word has no limit: it gets half the line at
-                // most, so the clock beside it is never pushed off.
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: math.max(0, math.min(box.maxWidth / 2, box.maxWidth - held))),
-                  child: Lbl(working?.busy.verb ?? 'working', color: AtColors.ink),
-                ),
-                if (clock != null) ...[
-                  const SizedBox(width: 8),
-                  const Lbl('·'),
-                  const SizedBox(width: 8),
-                  Lbl(clock),
-                ],
-                const SizedBox(width: 12),
-                Expanded(child: Lbl(extras.join(' · '), align: TextAlign.right)),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-/// Hermes's own clock shape: `14s`, `10m 3s`, `1h 2m`.
-String workingClock(int seconds) {
-  if (seconds < 60) return '${seconds}s';
-  if (seconds < 3600) return '${seconds ~/ 60}m ${seconds % 60}s';
-  return '${seconds ~/ 3600}h ${seconds ~/ 60 % 60}m';
 }
 
 /// The old view while the views crossfade: a still image, drawn where the

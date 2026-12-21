@@ -648,7 +648,17 @@ void main() {
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-zen-working.png'));
     expect(find.text('contemplating…'), findsOneWidget);
     expect(find.text('10m 1s'), findsOneWidget);
-    expect(find.text('opus 5.5 · 22% context'), findsOneWidget);
+    expect(find.text('opus 5.5'), findsNothing);
+
+    await tester.tap(find.bySemanticsLabel('hermes 01 is working'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Model & context'));
+    await tester.pumpAndSettle();
+    expect(find.text('opus 5.5'), findsOneWidget);
+    expect(find.text('22% context'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('hermes 01 is working'));
+    await tester.pumpAndSettle();
     expect(find.text('↵'), findsNothing);
 
     await tester.tap(find.bySemanticsLabel('Stop hermes 01'));

@@ -214,7 +214,7 @@ void main() {
       'pane': 'worker',
       'episode': 1,
       'text': 'Run this command?',
-      'kind': {'kind': 'approve', 'command': 'npm test'},
+      'kind': {'kind': 'approve', 'command': 'npm test', 'more': ['Always allow']},
     });
     await tester.pumpWidget(_terminal(state, calls));
     await tester.pumpAndSettle();
@@ -251,7 +251,7 @@ void main() {
           'pane': 'worker',
           'episode': 1,
           'text': 'Run $command?',
-          'kind': {'kind': 'approve', 'command': command},
+          'kind': {'kind': 'approve', 'command': command, 'more': ['Always allow']},
         });
 
     Future<void> allow(WidgetTester tester) => tester.tap(find.text('Allow'), warnIfMissed: false);

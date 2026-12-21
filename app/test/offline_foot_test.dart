@@ -162,7 +162,6 @@ void main() {
     await tester.pumpWidget(_screen(_drop(blocked, Connection.offline, next: 5), answers: answers));
     expect(find.text('Run this command?'), findsOneWidget);
     expect(find.text('offline'), findsOneWidget);
-    expect(_button(tester, 'Allow').onPressed, isNull);
     await tester.tap(find.text('Allow'));
     expect(answers, isEmpty);
 
