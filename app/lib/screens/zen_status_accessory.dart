@@ -534,13 +534,23 @@ class _VerbText extends StatelessWidget {
       duration: duration,
       switchInCurve: AtMotion.easeOut,
       switchOutCurve: Curves.easeOut,
+      layoutBuilder: (currentChild, previousChildren) => Stack(
+        alignment: Alignment.centerLeft,
+        children: [...previousChildren, ?currentChild],
+      ),
       transitionBuilder: (child, animation) => FadeTransition(
         opacity: animation,
-        child: ImageFiltered(
-          imageFilter: ImageFilter.blur(
-            sigmaX: (1.0 - animation.value) * 2.0,
-            sigmaY: (1.0 - animation.value) * 2.0,
-          ),
+        child: AnimatedBuilder(
+          key: ValueKey(child.key),
+          animation: animation,
+          builder: (context, child) {
+            final sigma = (1.0 - animation.value) * 2.0;
+            return ImageFiltered(
+              enabled: sigma > 0.01 && animation.value > 0.0,
+              imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+              child: child,
+            );
+          },
           child: child,
         ),
       ),

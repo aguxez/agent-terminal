@@ -231,4 +231,40 @@ void main() {
     await tester.pump();
     expect(find.text('Model & context'), findsOneWidget);
   });
+
+  testWidgets('verb transition animates blur mid-flight and clears it when settled', (tester) async {
+    await tester.pumpWidget(
+      _harness(data: _workingData(verb: 'Thinking'), onAnswer: (_) {}),
+    );
+    await tester.pumpAndSettle();
+
+    // Initial verb is settled with blur disabled.
+    final initialFilters = tester.widgetList<ImageFiltered>(find.byType(ImageFiltered));
+    expect(initialFilters.where((f) => f.enabled), isEmpty);
+
+    // Swap verb and advance to mid-transition (90ms of 180ms).
+    await tester.pumpWidget(
+      _harness(data: _workingData(verb: 'Loading…'), onAnswer: (_) {}),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+
+    final midFilters = tester.widgetList<ImageFiltered>(find.byType(ImageFiltered)).toList();
+    expect(midFilters.any((f) => f.enabled), isTrue);
+
+    // After settling, no ImageFiltered remains enabled.
+    await tester.pumpAndSettle();
+    expect(find.text('Loading…'), findsOneWidget);
+    final settledFilters = tester.widgetList<ImageFiltered>(find.byType(ImageFiltered));
+    expect(settledFilters.where((f) => f.enabled), isEmpty);
+
+    // Swapping back to a previous verb also settles crisp.
+    await tester.pumpWidget(
+      _harness(data: _workingData(verb: 'Thinking'), onAnswer: (_) {}),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Thinking'), findsOneWidget);
+    final repeatFilters = tester.widgetList<ImageFiltered>(find.byType(ImageFiltered));
+    expect(repeatFilters.where((f) => f.enabled), isEmpty);
+  });
 }
