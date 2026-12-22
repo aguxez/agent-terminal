@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/app_state.dart';
@@ -124,16 +125,17 @@ class _DeskPaletteState extends State<DeskPalette> {
             maxWidth: math.max(0, math.min(640, screen.width - 48)),
             maxHeight: math.max(0, math.min(560, screen.height - 120)),
           ),
-          child: Material(
-            color: AtColors.paper,
-            shape: Border.all(color: AtColors.line),
-            clipBehavior: Clip.hardEdge,
-            child: Focus(
-              onKeyEvent: _key,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [_field(), const Rule(), Flexible(child: _results()), const Rule(), _foot()],
+          child: AtM3eSurface(
+            borderRadius: AtGlassRadii.chrome,
+            child: Material(
+              type: MaterialType.transparency,
+              child: Focus(
+                onKeyEvent: _key,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [_field(), Rule(color: AtGlassTokens.border()), Flexible(child: _results()), Rule(color: AtGlassTokens.border()), _foot()],
+                ),
               ),
             ),
           ),
@@ -143,9 +145,15 @@ class _DeskPaletteState extends State<DeskPalette> {
   }
 
   Widget _field() => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: AtSpace.space4),
-        child: SizedBox(
-          height: 56,
+        padding: const EdgeInsets.fromLTRB(AtSpace.space3, AtSpace.space3, AtSpace.space3, AtSpace.space2),
+        child: Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
+          decoration: BoxDecoration(
+            color: AtGlassTokens.tonalWell(),
+            borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+            border: Border.all(color: AtGlassTokens.border()),
+          ),
           child: Row(
             spacing: AtSpace.space3,
             children: [
@@ -182,7 +190,7 @@ class _DeskPaletteState extends State<DeskPalette> {
   Widget _results() {
     final (:shown, :more) = _found;
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(vertical: AtSpace.space2),
+      padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2, vertical: AtSpace.space1),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -229,11 +237,12 @@ class _DeskPaletteState extends State<DeskPalette> {
             onTap: () => _run(index),
             child: Container(
               constraints: const BoxConstraints(minHeight: AtSizes.hit),
-              padding: const EdgeInsets.symmetric(horizontal: AtSpace.space4, vertical: AtSpace.space1),
-              color: selected ? AtColors.tile : null,
-              foregroundDecoration: selected
-                  ? BoxDecoration(border: Border(left: BorderSide(color: AtColors.accText, width: 2)))
-                  : null,
+              padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3, vertical: AtSpace.space1),
+              decoration: BoxDecoration(
+                color: selected ? AtColors.acc.withValues(alpha: 0.12) : null,
+                borderRadius: BorderRadius.circular(AtGlassRadii.control),
+                border: selected ? Border.all(color: AtColors.accText.withValues(alpha: 0.65)) : null,
+              ),
               child: Row(
                 spacing: AtSpace.space3,
                 children: [

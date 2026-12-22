@@ -224,7 +224,7 @@ void main() {
     expect(_gapToEnd(tester), 0);
 
     // The viewport shrinks as the keyboard opens; the offset stays put.
-    tester.view.physicalSize = const Size(412, 520);
+    tester.view.physicalSize = const Size(412, 560);
     await tester.pumpAndSettle();
 
     final more = [...first, ..._conversation(2, tag: 'live ')];

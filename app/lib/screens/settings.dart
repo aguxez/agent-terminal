@@ -775,7 +775,7 @@ class _ModelRowState extends State<ModelRow> with SingleTickerProviderStateMixin
                 child: Pressable(
                   onTap: onAction,
                   child: AnimatedContainer(
-                    duration: AtMotion.tFade,
+                    duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFade,
                     curve: Curves.ease,
                     constraints: const BoxConstraints(minWidth: AtSizes.hit, minHeight: AtSizes.hit),
                     alignment: Alignment.center,
@@ -805,7 +805,7 @@ class _ModelRowState extends State<ModelRow> with SingleTickerProviderStateMixin
               value: '${(progress * 100).floor()}%',
               child: AnimatedOpacity(
                 opacity: finishing ? 0 : 1,
-                duration: AtMotion.tExit,
+                duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tExit,
                 curve: AtMotion.easeOut,
                 child: _ProgressLine(progress: progress, stopped: state is ModelStopped),
               ),

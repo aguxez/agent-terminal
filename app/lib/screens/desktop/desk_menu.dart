@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 
@@ -145,19 +146,17 @@ class _DeskMenuState extends State<_DeskMenu> with SingleTickerProviderStateMixi
     final menu = Semantics(
       container: true,
       explicitChildNodes: true,
-      child: Container(
-        decoration: BoxDecoration(
-          color: AtColors.paper,
-          boxShadow: const [BoxShadow(color: Color(0x14141414), blurRadius: 24, offset: Offset(0, 8))],
-        ),
-        foregroundDecoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-        constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
-        child: IntrinsicWidth(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(vertical: AtSpace.space1),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [for (final item in widget.items) _row(item)],
+      child: AtM3eSurface(
+        borderRadius: AtGlassRadii.menu,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
+          child: IntrinsicWidth(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [for (final item in widget.items) _row(item)],
+              ),
             ),
           ),
         ),
@@ -177,7 +176,7 @@ class _DeskMenuState extends State<_DeskMenu> with SingleTickerProviderStateMixi
                 ? child
                 : Transform.scale(
                     key: const ValueKey('desk-menu-scale'),
-                    scale: 0.96 + 0.04 * _eased.value, alignment: _origin.value, child: child),
+                    scale: 0.95 + 0.05 * _eased.value, alignment: _origin.value, child: child),
           ),
         ),
       ),
@@ -186,10 +185,13 @@ class _DeskMenuState extends State<_DeskMenu> with SingleTickerProviderStateMixi
 
   Widget _row(DeskMenuItem item) => switch (item) {
         DeskMenuHeader(:final label) => Padding(
-            padding: const EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space2, AtSpace.space4, AtSpace.space1),
+            padding: const EdgeInsets.fromLTRB(AtSpace.space3, AtSpace.space2, AtSpace.space3, AtSpace.space1),
             child: Lbl(label, maxLines: 2),
           ),
-        DeskMenuSeparator() => const Padding(padding: EdgeInsets.symmetric(vertical: AtSpace.space1), child: Rule()),
+        DeskMenuSeparator() => Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2, vertical: AtSpace.space1),
+            child: Rule(color: AtGlassTokens.border()),
+          ),
         final DeskMenuAction action => _action(action),
       };
 
@@ -219,8 +221,11 @@ class _DeskMenuState extends State<_DeskMenu> with SingleTickerProviderStateMixi
             onTap: action.disabled ? null : () => _choose(action),
             child: Container(
               constraints: const BoxConstraints(minHeight: 36),
-              padding: const EdgeInsets.symmetric(horizontal: AtSpace.space4),
-              color: lit ? AtColors.tile : null,
+              padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
+              decoration: BoxDecoration(
+                color: lit ? AtGlassTokens.tonalWell() : null,
+                borderRadius: BorderRadius.circular(AtGlassRadii.control),
+              ),
               child: Row(
                 spacing: AtSpace.space3,
                 children: [

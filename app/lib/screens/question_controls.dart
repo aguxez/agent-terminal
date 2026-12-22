@@ -4,6 +4,7 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -180,15 +181,7 @@ class _QuestionControlsState extends State<QuestionControls> {
                 onPressed: widget.live ? () => setState(() => _moreOpen = true) : null,
               ),
             ],
-            if (_moreOpen)
-              for (var i = 0; i < more.length; i++)
-                Padding(
-                  padding: const EdgeInsets.only(top: AtSpace.space2),
-                  child: _OptionRow(
-                    text: more[i],
-                    onTap: widget.live ? () => widget.onAnswer(PickAnswer(i)) : null,
-                  ),
-                ),
+            if (_moreOpen) _revealedMore(more),
           ],
         ),
       ChooseQuestion(:final options) => Column(
@@ -218,6 +211,40 @@ class _QuestionControlsState extends State<QuestionControls> {
     };
   }
 
+  Widget _revealedMore(List<String> more) {
+    final list = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < more.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(top: AtSpace.space2),
+            child: _OptionRow(
+              text: more[i],
+              onTap: widget.live ? () => widget.onAnswer(PickAnswer(i)) : null,
+            ),
+          ),
+      ],
+    );
+    if (MediaQuery.disableAnimationsOf(context)) return list;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: AtMotion.tFade,
+      curve: AtMotion.easeOut,
+      builder: (context, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset(0, 6 * (1 - t)),
+          child: Transform.scale(
+            scale: 0.97 + 0.03 * t,
+            alignment: Alignment.topCenter,
+            child: child,
+          ),
+        ),
+      ),
+      child: list,
+    );
+  }
+
   /// Hidden as typed; the value goes to the host once and nowhere else.
   Widget _secretField(String need) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -227,8 +254,9 @@ class _QuestionControlsState extends State<QuestionControls> {
             textField: true,
             child: Container(
               decoration: BoxDecoration(
-                color: AtColors.tile,
-                border: Border.all(color: AtColors.line),
+                color: AtGlassTokens.tonalWell(),
+                borderRadius: BorderRadius.circular(AtGlassRadii.control),
+                border: Border.all(color: AtGlassTokens.border()),
               ),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
               child: TextField(
@@ -305,8 +333,9 @@ class _ReplyFieldState extends State<ReplyField> {
   Widget build(BuildContext context) {
     final field = Container(
       decoration: BoxDecoration(
-        color: AtColors.tile,
-        border: Border.all(color: AtColors.line),
+        color: AtGlassTokens.tonalWell(),
+        borderRadius: BorderRadius.circular(AtGlassRadii.control),
+        border: Border.all(color: AtGlassTokens.border()),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: TextField(
@@ -433,7 +462,11 @@ class _OptionRow extends StatelessWidget {
         child: Container(
           constraints: const BoxConstraints(minHeight: AtSizes.optH),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+          decoration: BoxDecoration(
+            color: AtGlassTokens.tonalWell(),
+            borderRadius: BorderRadius.circular(AtGlassRadii.control),
+            border: Border.all(color: AtGlassTokens.border()),
+          ),
           child: Row(
             children: [
               if (number case final number?)

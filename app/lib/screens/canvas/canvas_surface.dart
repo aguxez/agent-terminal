@@ -24,6 +24,7 @@ import '../../state/canvas_model.dart';
 import '../../state/derive.dart';
 import '../agent_peek_of.dart';
 import '../../design/focus_ring.dart';
+import '../../design/glass.dart';
 import '../strip_tile.dart';
 import 'canvas_controller.dart';
 import 'canvas_desk.dart';
@@ -1891,9 +1892,15 @@ class _Outlined extends StatelessWidget {
           return DecoratedBox(
             position: DecorationPosition.foreground,
             decoration: selected
-                ? BoxDecoration(border: Border.all(color: AtColors.acc, width: 2))
+                ? BoxDecoration(
+                    borderRadius: BorderRadius.circular(AtGlassRadii.region),
+                    border: Border.all(color: AtColors.acc, width: 2),
+                  )
                 : highlighted
-                    ? BoxDecoration(border: Border.all(color: AtColors.ink, width: 1.5))
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(AtGlassRadii.region),
+                        border: Border.all(color: AtColors.ink, width: 1.5),
+                      )
                     : const BoxDecoration(),
             child: child,
           );
@@ -2052,11 +2059,15 @@ class _Lens extends StatelessWidget {
                   container: true,
                   explicitChildNodes: true,
                   label: 'Show',
-                  child: Container(
-                    decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
+                  child: AtGlass(
+                    borderRadius: AtGlassRadii.pill,
+                    strong: true,
+                    padding: const EdgeInsets.all(4),
                     // Large text takes a second row rather than run past the edge.
                     child: Wrap(
-                      children: [for (final lens in CanvasLens.values) _choice(lens)],
+                      spacing: 2,
+                      runSpacing: 2,
+                      children: [for (final lens in CanvasLens.values) _choice(context, lens)],
                     ),
                   ),
                 ),
@@ -2066,7 +2077,7 @@ class _Lens extends StatelessWidget {
         },
       );
 
-  Widget _choice(CanvasLens lens) {
+  Widget _choice(BuildContext context, CanvasLens lens) {
     final on = controller.lens.value == lens;
     void pick() => controller.lens.value = lens;
     return Semantics(
@@ -2079,23 +2090,22 @@ class _Lens extends StatelessWidget {
       excludeSemantics: true,
       child: FocusRing(
         onActivate: pick,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          excludeFromSemantics: true,
+        child: Pressable(
           onTap: pick,
           child: AnimatedContainer(
-            duration: AtMotion.tFade,
-            curve: Curves.ease,
+            duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tPress,
+            curve: AtMotion.easeOut,
             constraints: const BoxConstraints(minHeight: AtSizes.hit),
-            color: on ? AtColors.ink : AtColors.bg,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: on ? AtColors.ink : const Color(0x00000000),
+              borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Center(
               widthFactor: 1,
               heightFactor: 1,
-              child: AnimatedDefaultTextStyle(
-                duration: AtMotion.tFade,
-                curve: Curves.ease,
-                style: AtText.mono.copyWith(color: on ? AtColors.paper : AtColors.ink),
+              child: DefaultTextStyle(
+                style: AtText.mono.copyWith(color: on ? AtColors.paper : AtColors.mu),
                 child: Text(lens.word),
               ),
             ),

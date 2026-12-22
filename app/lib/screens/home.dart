@@ -10,6 +10,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/layout.dart';
 import '../design/motion.dart';
@@ -491,51 +492,55 @@ class _ProjectBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final main = project.main;
     final trees = project.trees;
+    final radius = BorderRadius.circular(AtGlassRadii.card);
     return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(color: AtColors.line),
-          bottom: last ? BorderSide(color: AtColors.line) : BorderSide.none,
-        ),
+        color: AtGlassTokens.tonalSurface(),
+        borderRadius: radius,
+        border: Border.all(color: AtGlassTokens.border()),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (main != null)
-            _row(main)
-          else
-            SizedBox(
-              height: AtSizes.rowMin,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeHome),
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        project.head,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AtText.ui.copyWith(color: AtColors.mu),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (main != null)
+              _row(main)
+            else
+              SizedBox(
+                height: AtSizes.rowMin,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeHome),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          project.head,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AtText.ui.copyWith(color: AtColors.mu),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: AtSpace.space2),
-                    const Lbl('project'),
-                  ],
+                      const SizedBox(width: AtSpace.space2),
+                      const Lbl('project'),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          if (trees.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.only(left: AtSpace.edgeHome, bottom: 10),
-              decoration: BoxDecoration(
-                border: Border(left: BorderSide(color: AtColors.line)),
+            if (trees.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(left: AtSpace.edgeHome, bottom: 10),
+                decoration: BoxDecoration(
+                  border: Border(left: BorderSide(color: AtColors.line)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [for (final tree in trees) _row(tree, indent: true)],
+                ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [for (final tree in trees) _row(tree, indent: true)],
-              ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

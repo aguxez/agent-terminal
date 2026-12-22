@@ -7,6 +7,8 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../design/focus_ring.dart';
+import '../../design/glass.dart';
 import '../../design/motion.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
@@ -14,7 +16,6 @@ import '../../proto/messages.dart';
 import '../../state/canvas_camera.dart';
 import '../../state/canvas_layout.dart';
 import '../../state/canvas_model.dart';
-import '../../design/focus_ring.dart';
 import '../menu_parts.dart';
 import '../send_options.dart' show SendActions;
 import '../strip_tile.dart';
@@ -108,34 +109,63 @@ class GoalRegion extends StatelessWidget {
     final displayed = canvasRegionRows(goal.tasks);
     final counts = canvasRegionCounts(displayed);
     final height = metrics.regionHeight(counts.rows, folds: counts.folds);
-    return Stack(
-      clipBehavior: Clip.hardEdge,
-      fit: StackFit.expand,
-      children: [
-        // The summary's fill, laid in as the inside fades.
-        Padding(
-          padding: const EdgeInsets.all(1),
-          child: ValueListenableBuilder<Handover>(
-            valueListenable: handover,
-            builder: (_, now, _) => ColoredBox(color: AtColors.tile.withValues(alpha: now.far)),
-          ),
+    final radius = BorderRadius.circular(AtGlassRadii.region);
+    final (outlineColor, outlineWidth) = switch (goal.state) {
+      CanvasGoalState.needsYou => (AtColors.need, 1.5),
+      CanvasGoalState.working => (AtColors.acc.withValues(alpha: 0.55), 1.5),
+      CanvasGoalState.stalled => (AtGlassTokens.border(), 1.0),
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: AtGlassTokens.ambientShadow(elevated: false),
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Translucent warm surface, deepening as the inside fades out.
+            ValueListenableBuilder<Handover>(
+              valueListenable: handover,
+              builder: (_, now, _) => ColoredBox(
+                color: Color.lerp(AtGlassTokens.glassFill(), AtGlassTokens.glassFill(strong: true), now.far)!,
+              ),
+            ),
+            // Specular rim along the top edge.
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: radius,
+                  border: Border(top: BorderSide(color: AtGlassTokens.specularRim())),
+                ),
+              ),
+            ),
+            ValueListenableBuilder<Handover>(
+              valueListenable: handover,
+              builder: (_, now, inside) => IgnorePointer(
+                ignoring: now.isFar,
+                child: Opacity(opacity: now.inside, child: inside),
+              ),
+              child: _inside(displayed),
+            ),
+            _GrownHead(
+              handover: handover,
+              metrics: metrics,
+              height: height,
+              child: _Head(goal: goal, unread: unread, lit: lit, onTap: onHead),
+            ),
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: radius,
+                  border: Border.all(color: outlineColor, width: outlineWidth),
+                ),
+              ),
+            ),
+          ],
         ),
-        IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(border: Border.all(color: AtColors.line)))),
-        ValueListenableBuilder<Handover>(
-          valueListenable: handover,
-          builder: (_, now, inside) => IgnorePointer(
-            ignoring: now.isFar,
-            child: Opacity(opacity: now.inside, child: inside),
-          ),
-          child: _inside(displayed),
-        ),
-        _GrownHead(
-          handover: handover,
-          metrics: metrics,
-          height: height,
-          child: _Head(goal: goal, unread: unread, lit: lit, onTap: onHead),
-        ),
-      ],
+      ),
     );
   }
 
@@ -254,55 +284,67 @@ class StartingRegion extends StatelessWidget {
   final VoidCallback onDelete;
 
   @override
-  Widget build(BuildContext context) => Stack(
-        clipBehavior: Clip.hardEdge,
-        fit: StackFit.expand,
-        children: [
-          IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(border: Border.all(color: AtColors.line)))),
-          _GrownHead(
-            handover: handover,
-            metrics: metrics,
-            height: metrics.regionHeight(0),
-            child: Semantics(
-              container: true,
-              liveRegion: goal.unsent,
-              label: 'new goal, ${goal.title}, ${goal.line.replaceFirst('// ', '')}',
-              excludeSemantics: true,
-              child: Padding(
-                padding: const EdgeInsets.all(AtSpace.space3),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Lbl(goal.line, color: goal.unsent ? AtColors.ink : null),
-                    const SizedBox(height: AtSpace.space1),
-                    Text(goal.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: AtText.ui),
-                  ],
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(AtGlassRadii.region);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: AtGlassTokens.glassFill(),
+        borderRadius: radius,
+        border: Border.all(color: AtGlassTokens.border()),
+        boxShadow: AtGlassTokens.ambientShadow(elevated: false),
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _GrownHead(
+              handover: handover,
+              metrics: metrics,
+              height: metrics.regionHeight(0),
+              child: Semantics(
+                container: true,
+                liveRegion: goal.unsent,
+                label: 'new goal, ${goal.title}, ${goal.line.replaceFirst('// ', '')}',
+                excludeSemantics: true,
+                child: Padding(
+                  padding: const EdgeInsets.all(AtSpace.space3),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Lbl(goal.line, color: goal.unsent ? AtColors.ink : null),
+                      const SizedBox(height: AtSpace.space1),
+                      Text(goal.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: AtText.ui),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          if (goal.unsent)
-            Positioned(
-              left: AtSpace.space3,
-              right: AtSpace.space3,
-              bottom: AtSpace.space3,
-              child: ValueListenableBuilder<Handover>(
-                valueListenable: handover,
-                builder: (_, now, acts) => ExcludeFocus(excluding: now.isFar, child: IgnorePointer(
-                  ignoring: now.isFar,
-                  child: ExcludeSemantics(excluding: now.isFar, child: Opacity(opacity: now.inside, child: acts)),
-                )),
-                child: Row(
-                  children: [
-                    AtButton(label: 'Try again', onPressed: onRetry, look: ButtonLook.ghost, small: true, expand: false),
-                    const SizedBox(width: AtSpace.space2),
-                    AtButton(label: SendActions.deleteLabel, onPressed: onDelete, look: ButtonLook.ghost, small: true, expand: false),
-                  ],
+            if (goal.unsent)
+              Positioned(
+                left: AtSpace.space3,
+                right: AtSpace.space3,
+                bottom: AtSpace.space3,
+                child: ValueListenableBuilder<Handover>(
+                  valueListenable: handover,
+                  builder: (_, now, acts) => ExcludeFocus(excluding: now.isFar, child: IgnorePointer(
+                    ignoring: now.isFar,
+                    child: ExcludeSemantics(excluding: now.isFar, child: Opacity(opacity: now.inside, child: acts)),
+                  )),
+                  child: Row(
+                    children: [
+                      AtButton(label: 'Try again', onPressed: onRetry, look: ButtonLook.ghost, small: true, expand: false),
+                      const SizedBox(width: AtSpace.space2),
+                      AtButton(label: SendActions.deleteLabel, onPressed: onDelete, look: ButtonLook.ghost, small: true, expand: false),
+                    ],
+                  ),
                 ),
               ),
-            ),
-        ],
-      );
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// The state's own mark: yellow only while a question waits, the ink dash for
@@ -357,8 +399,11 @@ class _Head extends StatelessWidget {
                   Expanded(child: Lbl(state)),
                   if (news != null)
                     Container(
-                      color: AtColors.ink,
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: AtColors.ink,
+                        borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                       child: Lbl(news, color: AtColors.bg),
                     ),
                 ],
@@ -415,8 +460,11 @@ class _TaskRow extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3, vertical: 6),
             decoration: BoxDecoration(
-              color: asks ? AtColors.paper : null,
-              border: task.state == CanvasTaskState.done && !asks ? null : Border.all(color: AtColors.line),
+              color: asks ? AtColors.paper : (task.state == CanvasTaskState.done ? null : AtGlassTokens.tonalWell()),
+              borderRadius: BorderRadius.circular(AtGlassRadii.control),
+              border: task.state == CanvasTaskState.done && !asks
+                  ? null
+                  : Border.all(color: asks ? AtColors.need : AtGlassTokens.border()),
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -504,8 +552,9 @@ class _FoldRow extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
             decoration: BoxDecoration(
-              color: isDone ? null : AtColors.tile,
-              border: Border.all(color: AtColors.line),
+              color: isDone ? null : AtGlassTokens.tonalWell(),
+              borderRadius: BorderRadius.circular(AtGlassRadii.control),
+              border: Border.all(color: AtGlassTokens.border()),
             ),
             child: Row(
               children: [

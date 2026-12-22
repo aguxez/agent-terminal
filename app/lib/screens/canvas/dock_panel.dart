@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../design/glass.dart';
 import '../../design/tokens.dart';
 import 'canvas_controller.dart' show canvasSpring;
 
@@ -218,15 +219,15 @@ class _DockPanelState extends State<DockPanel> with SingleTickerProviderStateMix
                       ..onCancel = _cancel,
                   ),
                 },
-                child: ConstrainedBox(
-                  key: _panel,
-                  constraints: BoxConstraints(maxHeight: constraints.maxHeight * dockShare),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: AtColors.paper,
-                      border: Border(top: BorderSide(color: AtColors.line)),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  child: ConstrainedBox(
+                    key: _panel,
+                    constraints: BoxConstraints(maxHeight: constraints.maxHeight * dockShare),
+                    child: AtM3eSurface(
+                      borderRadius: AtGlassRadii.sheet,
+                      child: SizedBox(width: double.infinity, child: shown),
                     ),
-                    child: SizedBox(width: double.infinity, child: shown),
                   ),
                 ),
               ),
@@ -246,7 +247,16 @@ class DockGrab extends StatelessWidget {
   Widget build(BuildContext context) => ExcludeSemantics(
         child: SizedBox(
           height: AtSpace.space5,
-          child: Center(child: Container(width: 32, height: 3, color: AtColors.line)),
+          child: Center(
+            child: Container(
+              width: 32,
+              height: 3,
+              decoration: BoxDecoration(
+                color: AtColors.line,
+                borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+              ),
+            ),
+          ),
         ),
       );
 }

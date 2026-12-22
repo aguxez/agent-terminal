@@ -10,6 +10,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../design/focus_ring.dart';
@@ -189,56 +190,32 @@ class _Waiting extends StatelessWidget {
               key: const ValueKey('waiting'),
               dimension: AtSizes.hit,
               child: DecoratedBox(
-                decoration: BoxDecoration(color: AtColors.need, border: Border.all(color: AtColors.needInk)),
-                child: Stack(
-                  children: [
-                    Positioned(
-                      top: 0,
-                      right: 0,
-                      child: CustomPaint(size: const Size.square(10), painter: _Corner(AtColors.needInk)),
-                    ),
-                    Center(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        // A count past the square's room shrinks; its digits
-                        // never break onto a second line.
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            '$count',
-                            style: AtText.mono.copyWith(
-                              fontSize: AtType.textUi,
-                              fontWeight: FontWeight.w500,
-                              color: AtColors.needInk,
-                            ),
-                          ),
+                decoration: BoxDecoration(
+                  color: AtColors.need,
+                  borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+                  border: Border.all(color: AtColors.needInk),
+                ),
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    // A count past the pill's room shrinks; its digits
+                    // never break onto a second line.
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '$count',
+                        style: AtText.mono.copyWith(
+                          fontSize: AtType.textUi,
+                          fontWeight: FontWeight.w500,
+                          color: AtColors.needInk,
                         ),
                       ),
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
         ),
       );
-}
-
-class _Corner extends CustomPainter {
-  _Corner(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) => canvas.drawPath(
-        Path()
-          ..moveTo(0, 0)
-          ..lineTo(size.width, 0)
-          ..lineTo(size.width, size.height)
-          ..close(),
-        Paint()..color = color,
-      );
-
-  @override
-  bool shouldRepaint(_Corner old) => old.color != color;
 }

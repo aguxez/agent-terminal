@@ -10,6 +10,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart' show SelectionArea;
 
 import 'focus_ring.dart';
+import 'glass.dart';
 import 'pane.dart';
 import 'tokens.dart';
 
@@ -375,15 +376,16 @@ class AtButton extends StatelessWidget {
     final look = onPressed == null ? ButtonLook.disabled : this.look;
     final (background, foreground, ring) = switch (look) {
       ButtonLook.primary => (AtColors.acc, AtColors.accInk, null),
-      ButtonLook.ghost => (null, AtColors.ink, AtColors.line),
+      ButtonLook.ghost => (AtGlassTokens.tonalWell(), AtColors.ink, AtGlassTokens.border()),
       ButtonLook.ink => (AtColors.ink, AtColors.paper, null),
-      ButtonLook.disabled => (AtColors.line, AtColors.mu, null),
+      ButtonLook.disabled => (AtColors.line.withValues(alpha: 0.65), AtColors.mu, null),
     };
     final button = Container(
       height: small ? 44 : AtSizes.btnH,
       padding: EdgeInsets.symmetric(horizontal: padding),
       decoration: BoxDecoration(
         color: background,
+        borderRadius: BorderRadius.circular(AtGlassRadii.pill),
         border: ring == null ? null : Border.all(color: ring),
       ),
       // A button that does not expand takes its label's width wherever it stands.
@@ -753,22 +755,27 @@ class CodeTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final words = Text(text, style: textStyle ?? AtText.mono);
     final body = selectable ? SelectionArea(child: words) : words;
+    final radius = BorderRadius.circular(16);
     return Container(
       width: double.infinity,
       constraints: maxHeight == null ? null : BoxConstraints(maxHeight: maxHeight!),
       decoration: BoxDecoration(
         color: AtColors.tile,
-        border: Border.all(color: AtColors.line),
+        borderRadius: radius,
+        border: Border.all(color: AtGlassTokens.border()),
       ),
-      child: SingleChildScrollView(
-        child: Padding(
-          padding: padding,
-          child: label == null
-              ? body
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [Lbl(label!), const SizedBox(height: AtSpace.space1), body],
-                ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: padding,
+            child: label == null
+                ? body
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [Lbl(label!), const SizedBox(height: AtSpace.space1), body],
+                  ),
+          ),
         ),
       ),
     );
@@ -829,26 +836,22 @@ class SheetSurface extends StatelessWidget {
       ),
       child: child,
     );
-    // In a docked pane the paper and the left edge are the pane's, and the grab
+    // In a docked pane the glass frame and margin are the pane's, and the grab
     // bar goes: this surface is not a sheet you pull (decision BD).
     if (AtPaneScope.of(context)) {
       return Column(mainAxisSize: MainAxisSize.max, children: [body]);
     }
-    return Container(
-      decoration: BoxDecoration(
-        color: AtColors.paper,
-        border: Border(top: BorderSide(color: AtColors.line)),
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        12,
+        0,
+        12,
+        12 + MediaQuery.paddingOf(context).bottom,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(height: 10),
-          Container(width: 32, height: 3, color: AtColors.line),
-          body,
-          // The paper runs to the screen's edge; what is on it stays above the
-          // system's bar. The keyboard's own inset has already taken this to 0.
-          SizedBox(height: MediaQuery.paddingOf(context).bottom),
-        ],
+      child: AtM3eSurface(
+        borderRadius: AtGlassRadii.sheet,
+        grabHandle: true,
+        child: body,
       ),
     );
   }
@@ -864,39 +867,43 @@ class AtSwitch extends StatelessWidget {
   final ValueChanged<bool> onChanged;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-        toggled: value,
-        label: label,
-        onTap: () => onChanged(!value),
-        excludeSemantics: true,
-        child: SizedBox(
-          width: 52,
-          height: 44,
-          child: Pressable(
-            onTap: () => onChanged(!value),
-            child: Center(
-              child: AnimatedContainer(
-                duration: AtMotion.tFade,
-                curve: Curves.ease,
-                width: 48,
-                height: 28,
+  Widget build(BuildContext context) {
+    final still = MediaQuery.disableAnimationsOf(context);
+    return Semantics(
+      toggled: value,
+      label: label,
+      onTap: () => onChanged(!value),
+      excludeSemantics: true,
+      child: SizedBox(
+        width: 52,
+        height: 44,
+        child: Pressable(
+          onTap: () => onChanged(!value),
+          child: Center(
+            child: AnimatedContainer(
+              duration: still ? Duration.zero : AtMotion.tFade,
+              curve: Curves.ease,
+              width: 48,
+              height: 28,
+              decoration: BoxDecoration(
                 color: value ? AtColors.acc : AtColors.tile,
-                // In front, so the edge takes no room and the knob has no layout to follow.
-                foregroundDecoration: BoxDecoration(
-                  border: Border.all(color: value ? AtColors.line.withValues(alpha: 0) : AtColors.line),
-                ),
-                alignment: Alignment.centerLeft,
-                padding: const EdgeInsets.only(left: 5),
-                child: AnimatedSlide(
-                  duration: AtMotion.tFade,
-                  curve: AtMotion.easeOut,
-                  // 19px of travel on a 20px knob.
-                  offset: Offset(value ? 0.95 : 0, 0),
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: ColoredBox(
+                borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+                border: value ? null : Border.all(color: AtGlassTokens.border()),
+              ),
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.only(left: 5),
+              child: AnimatedSlide(
+                duration: still ? Duration.zero : AtMotion.tFade,
+                curve: AtMotion.easeOut,
+                // 19px of travel on a 20px knob.
+                offset: Offset(value ? 0.95 : 0, 0),
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
                       color: value ? AtColors.accInk : AtColors.mu,
+                      borderRadius: BorderRadius.circular(AtGlassRadii.pill),
                     ),
                   ),
                 ),
@@ -904,7 +911,9 @@ class AtSwitch extends StatelessWidget {
             ),
           ),
         ),
-      );
+      ),
+    );
+  }
 }
 
 /// One side of [AtSegmented]: what it reads, its accessible name, whether it can be picked.
@@ -921,7 +930,12 @@ class AtSegmented<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          color: AtGlassTokens.tonalWell(),
+          borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+          border: Border.all(color: AtGlassTokens.border()),
+        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -937,16 +951,15 @@ class AtSegmented<T> extends StatelessWidget {
                 excludeSemantics: true,
                 child: Pressable(
                   onTap: o.enabled ? () => onChanged(o.value) : null,
-                  child: AnimatedContainer(
-                    duration: AtMotion.tFade,
-                    curve: Curves.ease,
-                    constraints: const BoxConstraints(minWidth: 56, minHeight: 44),
+                  child: Container(
+                    constraints: const BoxConstraints(minWidth: 56, minHeight: 40),
                     alignment: Alignment.center,
-                    color: o.value == value ? AtColors.ink : const Color(0x00000000),
+                    decoration: BoxDecoration(
+                      color: o.value == value ? AtColors.ink : const Color(0x00000000),
+                      borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+                    ),
                     padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: AnimatedDefaultTextStyle(
-                      duration: AtMotion.tFade,
-                      curve: Curves.ease,
+                    child: DefaultTextStyle(
                       style: AtText.mono.copyWith(
                         color: o.value == value
                             ? AtColors.paper

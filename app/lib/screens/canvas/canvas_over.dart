@@ -10,11 +10,12 @@ import 'dart:async';
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/focus_ring.dart';
+import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_acts.dart';
 import '../composer.dart';
-import '../../design/focus_ring.dart';
 import '../menu_parts.dart';
 import 'canvas_desk.dart';
 import 'canvas_foot.dart' show TextKey;
@@ -207,9 +208,11 @@ class CanvasCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final card = DecoratedBox(
-      decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
-      child: Padding(padding: padding, child: child),
+    final card = AtGlass(
+      borderRadius: AtGlassRadii.chrome,
+      strong: true,
+      padding: padding,
+      child: child,
     );
     return MediaQuery.disableAnimationsOf(context)
         ? card
@@ -217,7 +220,17 @@ class CanvasCard extends StatelessWidget {
             tween: Tween(begin: 0, end: 1),
             duration: AtMotion.tFade,
             curve: AtMotion.easeOut,
-            builder: (context, in_, child) => Opacity(opacity: in_, child: child),
+            builder: (context, in_, child) => Opacity(
+              opacity: in_,
+              child: Transform.translate(
+                offset: Offset(0, 6 * (1 - in_)),
+                child: Transform.scale(
+                  scale: 0.97 + 0.03 * in_,
+                  alignment: Alignment.bottomCenter,
+                  child: child,
+                ),
+              ),
+            ),
             child: card,
           );
   }
@@ -241,14 +254,17 @@ class BroughtButton extends StatelessWidget {
           onActivate: onTap,
           child: Pressable(
             onTap: onTap,
-            child: Container(
-              constraints: const BoxConstraints(minHeight: AtSizes.hit),
+            child: AtGlass(
+              borderRadius: AtGlassRadii.pill,
+              strong: true,
               padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
-              decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
-              child: Center(
-                widthFactor: 1,
-                heightFactor: 1,
-                child: Text('brought in · $count', style: AtText.mono.copyWith(color: AtColors.ink)),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: AtSizes.hit),
+                child: Center(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Text('brought in · $count', style: AtText.mono.copyWith(color: AtColors.ink)),
+                ),
               ),
             ),
           ),
@@ -309,7 +325,11 @@ class _UnseenState extends State<_Unseen> {
           child: _Untouched(
             untouched: !_focused,
             child: DecoratedBox(
-              decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
+              decoration: BoxDecoration(
+                color: AtGlassTokens.tonalSurface(),
+                borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+                border: Border.all(color: AtGlassTokens.border()),
+              ),
               child: widget.child,
             ),
           ),

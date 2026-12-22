@@ -173,7 +173,7 @@ class _HoldNameState extends State<HoldName> with TickerProviderStateMixin {
           },
           child: AnimatedScale(
             scale: _down || row ? 0.97 : 1,
-            duration: AtMotion.tPress,
+            duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tPress,
             curve: AtMotion.easeOut,
             child: at == null
                 ? widget.child

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show Material, MaterialType, showModalBottomSheet;
 
+import 'glass.dart';
 import 'layout.dart';
 import 'tokens.dart';
 
@@ -98,7 +99,7 @@ Future<T?> atSheet<T>({
   if (beside > 0) {
     return showModalBottomSheet<T>(
       context: context,
-      backgroundColor: backgroundColor,
+      backgroundColor: backgroundColor ?? const Color(0x00000000),
       barrierColor: barrierColor,
       isScrollControlled: isScrollControlled,
       sheetAnimationStyle: sheetAnimationStyle,
@@ -117,7 +118,7 @@ Future<T?> atSheet<T>({
   if (!atDocksBeside(size.width, size.height)) {
     return showModalBottomSheet<T>(
       context: context,
-      backgroundColor: backgroundColor,
+      backgroundColor: backgroundColor ?? const Color(0x00000000),
       barrierColor: barrierColor,
       isScrollControlled: isScrollControlled,
       sheetAnimationStyle: sheetAnimationStyle,
@@ -164,19 +165,20 @@ final class _AtPaneRoute<T> extends PopupRoute<T> {
   Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
     return Align(
       alignment: Alignment.centerRight,
-      child: AtPaneScope(
-        docked: true,
-        child: SizedBox(
-          width: width,
-          height: double.infinity,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: AtColors.paper,
-              border: Border(left: BorderSide(color: AtColors.line)),
-            ),
-            child: Material(
-              type: MaterialType.transparency,
-              child: SafeArea(left: false, child: Builder(builder: builder)),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: AtPaneScope(
+          docked: true,
+          child: SizedBox(
+            width: width,
+            height: double.infinity,
+            child: AtGlass(
+              borderRadius: AtGlassRadii.chrome,
+              strong: true,
+              child: Material(
+                type: MaterialType.transparency,
+                child: SafeArea(left: false, child: Builder(builder: builder)),
+              ),
             ),
           ),
         ),

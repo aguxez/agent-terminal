@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -881,7 +882,9 @@ class _StartPick extends StatelessWidget {
             height: AtSizes.tileSize,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              border: Border.all(color: selected ? AtColors.ink : AtColors.line, width: selected ? 1.5 : 1),
+              color: AtGlassTokens.tonalWell(),
+              borderRadius: BorderRadius.circular(AtGlassRadii.control),
+              border: Border.all(color: selected ? AtColors.ink : AtGlassTokens.border(), width: selected ? 1.5 : 1),
             ),
             child: child,
           ),

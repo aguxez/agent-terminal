@@ -6,13 +6,14 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/focus_ring.dart';
+import '../../design/glass.dart';
 import '../../design/pane.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
 import '../../state/canvas_model.dart';
-import '../../design/focus_ring.dart';
 import '../menu_parts.dart';
 
 Future<T?> _sheet<T>(BuildContext context, WidgetBuilder builder) => atSheet<T>(
@@ -107,8 +108,11 @@ class NewBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-        color: AtColors.ink,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: AtColors.ink,
+          borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+        ),
         child: Text(word, maxLines: 1, style: AtText.mono.copyWith(color: AtColors.bg)),
       );
 }
@@ -135,25 +139,28 @@ class ShelfButton extends StatelessWidget {
         onActivate: onTap,
         child: Pressable(
           onTap: onTap,
-          child: Container(
-            constraints: const BoxConstraints(minHeight: AtSizes.hit),
+          child: AtGlass(
+            borderRadius: AtGlassRadii.pill,
+            strong: true,
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
-            decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
-            child: Wrap(
-              runAlignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(said, style: AtText.mono.copyWith(color: AtColors.ink)),
-                BlurSwap(
-                  child: news == 0
-                      ? const SizedBox.shrink()
-                      : Padding(
-                          key: ValueKey(news),
-                          padding: const EdgeInsets.only(left: AtSpace.space2),
-                          child: NewBlock('$news new'),
-                        ),
-                ),
-              ],
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: AtSizes.hit),
+              child: Wrap(
+                runAlignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(said, style: AtText.mono.copyWith(color: AtColors.ink)),
+                  BlurSwap(
+                    child: news == 0
+                        ? const SizedBox.shrink()
+                        : Padding(
+                            key: ValueKey(news),
+                            padding: const EdgeInsets.only(left: AtSpace.space2),
+                            child: NewBlock('$news new'),
+                          ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

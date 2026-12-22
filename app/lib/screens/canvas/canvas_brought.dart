@@ -13,10 +13,11 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/focus_ring.dart';
+import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_aside.dart';
-import '../../design/focus_ring.dart';
 import '../insets.dart';
 import 'canvas_controller.dart' show canvasSpring;
 import 'canvas_desk.dart';
@@ -111,7 +112,11 @@ class _BroughtItemState extends State<BroughtItem> {
       child: Opacity(
       opacity: _item.waiting ? 0.6 : 1,
       child: DecoratedBox(
-        decoration: BoxDecoration(color: AtColors.tile, border: Border.all(color: AtColors.line)),
+        decoration: BoxDecoration(
+          color: AtGlassTokens.tonalWell(),
+          borderRadius: BorderRadius.circular(AtGlassRadii.control),
+          border: Border.all(color: AtGlassTokens.border()),
+        ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -338,7 +343,11 @@ class _DragGhost extends StatelessWidget {
           scale: MediaQuery.disableAnimationsOf(context) ? 1 : 1.03,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3, vertical: 10),
-            decoration: BoxDecoration(color: AtColors.tile, border: Border.all(color: AtColors.line)),
+            decoration: BoxDecoration(
+          color: AtGlassTokens.tonalWell(),
+          borderRadius: BorderRadius.circular(AtGlassRadii.control),
+          border: Border.all(color: AtGlassTokens.border()),
+        ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,

@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../design/glass.dart';
 import '../design/pane.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
@@ -128,7 +129,7 @@ class AgentPeek extends StatelessWidget {
           AtSpace.edgeSheet,
           AtSpace.space2,
           AtSpace.edgeSheet,
-          AtSpace.space5 + media.padding.bottom,
+          AtSpace.space5 + (docked ? media.padding.bottom : 0),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -138,7 +139,7 @@ class AgentPeek extends StatelessWidget {
     );
     if (docked) return Column(children: [const SizedBox(height: AtSpace.space3), body]);
     return Padding(
-      padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+      padding: EdgeInsets.fromLTRB(12, 0, 12, media.viewInsets.bottom + 12 + media.padding.bottom),
       child: _GrabSheet(room: room, child: body),
     );
   }
@@ -163,7 +164,7 @@ class AgentPeek extends StatelessWidget {
           onAnswer: onAnswer,
           onResume: onResume,
           live: live && !answering,
-          surface: AtColors.tile,
+          surface: AtGlassTokens.tonalWell(),
         )
       else if (agent.doing.isNotEmpty)
         Text(agent.doing, style: AtText.body),
@@ -256,15 +257,15 @@ class _GoalRow extends StatelessWidget {
       excludeSemantics: true,
       child: FocusRing(
         onActivate: onTap,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          excludeFromSemantics: true,
+        child: Pressable(
           onTap: onTap,
           child: Container(
             constraints: const BoxConstraints(minHeight: 60),
-            padding: const EdgeInsets.symmetric(vertical: AtSpace.space2),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: AtSpace.space2),
             decoration: BoxDecoration(
-              border: Border.symmetric(horizontal: BorderSide(color: AtColors.line)),
+              color: AtGlassTokens.tonalWell(),
+              borderRadius: BorderRadius.circular(AtGlassRadii.control),
+              border: Border.all(color: AtGlassTokens.border()),
             ),
             child: Row(
               children: [
@@ -357,27 +358,40 @@ class _GrabSheetState extends State<_GrabSheet> with SingleTickerProviderStateMi
           key: const ValueKey('agent peek'),
           constraints: BoxConstraints(maxHeight: widget.room),
           decoration: BoxDecoration(
-            color: AtColors.paper,
-            border: Border(top: BorderSide(color: AtColors.line)),
+            color: AtGlassTokens.tonalSurface(),
+            borderRadius: BorderRadius.circular(AtGlassRadii.sheet),
+            border: Border.all(color: AtGlassTokens.border()),
+            boxShadow: AtGlassTokens.ambientShadow(elevated: true),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              GestureDetector(
-                key: const ValueKey('grab bar'),
-                behavior: HitTestBehavior.opaque,
-                onVerticalDragStart: _start,
-                onVerticalDragUpdate: _update,
-                onVerticalDragEnd: _end,
-                onVerticalDragCancel: _back,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 10, AtSpace.edgeSheet, 6),
-                  child: Center(child: Container(width: 32, height: 3, color: AtColors.line)),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(AtGlassRadii.sheet),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                GestureDetector(
+                  key: const ValueKey('grab bar'),
+                  behavior: HitTestBehavior.opaque,
+                  onVerticalDragStart: _start,
+                  onVerticalDragUpdate: _update,
+                  onVerticalDragEnd: _end,
+                  onVerticalDragCancel: _back,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 10, AtSpace.edgeSheet, 6),
+                    child: Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: AtColors.line,
+                          borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+                        ),
+                        child: const SizedBox(width: 36, height: 4),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              widget.child,
-            ],
+                widget.child,
+              ],
+            ),
           ),
         ),
       );

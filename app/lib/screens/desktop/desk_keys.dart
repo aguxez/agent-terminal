@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import 'desk_kbd.dart';
@@ -46,47 +47,50 @@ class DeskKeysDialog extends StatelessWidget {
           namesRoute: true,
           explicitChildNodes: true,
           label: 'Keyboard',
-          child: Container(
-            width: math.max(0, math.min(480, screen.width - 48)),
-            constraints: BoxConstraints(maxHeight: math.max(0, screen.height - 48)),
-            color: AtColors.paper,
-            foregroundDecoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-            child: DefaultTextStyle(
-              style: AtText.small.copyWith(decoration: TextDecoration.none),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(AtSpace.space5, AtSpace.space3, AtSpace.space2, AtSpace.space3),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('Keyboard', style: AtText.title),
-                        const _Close(),
-                      ],
-                    ),
-                  ),
-                  const Rule(),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(AtSpace.space5, AtSpace.space2, AtSpace.space5, AtSpace.space4),
-                      child: Column(
-                        spacing: AtSpace.space2,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: math.max(0, math.min(480, screen.width - 48)),
+              maxHeight: math.max(0, screen.height - 48),
+            ),
+            child: AtM3eSurface(
+              borderRadius: AtGlassRadii.chrome,
+              child: DefaultTextStyle(
+                style: AtText.small.copyWith(decoration: TextDecoration.none),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(AtSpace.space5, AtSpace.space3, AtSpace.space2, AtSpace.space3),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          for (final shortcut in deskShortcuts)
-                            Row(
-                              spacing: AtSpace.space4,
-                              children: [
-                                Expanded(child: Text(shortcut.label)),
-                                DeskKbd(shortcut.keys),
-                              ],
-                            ),
+                          Text('Keyboard', style: AtText.title),
+                          const _Close(),
                         ],
                       ),
                     ),
-                  ),
-                ],
+                    Rule(color: AtGlassTokens.border()),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(AtSpace.space5, AtSpace.space2, AtSpace.space5, AtSpace.space4),
+                        child: Column(
+                          spacing: AtSpace.space2,
+                          children: [
+                            for (final shortcut in deskShortcuts)
+                              Row(
+                                spacing: AtSpace.space4,
+                                children: [
+                                  Expanded(child: Text(shortcut.label)),
+                                  DeskKbd(shortcut.keys),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

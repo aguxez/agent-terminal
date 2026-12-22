@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/glass.dart';
 import '../../design/pane.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
@@ -151,8 +152,14 @@ class _NewGoalSheetState extends State<_NewGoalSheet> {
           child: ListenableBuilder(
             listenable: _focus,
             builder: (context, field) => Container(
-              decoration: BoxDecoration(color: AtColors.tile, border: Border.all(color: AtColors.line)),
-              foregroundDecoration: _focus.hasFocus ? BoxDecoration(border: Border.all(color: AtColors.ink, width: 1.5)) : null,
+              decoration: BoxDecoration(
+                color: AtGlassTokens.tonalWell(),
+                borderRadius: BorderRadius.circular(AtGlassRadii.card),
+                border: Border.all(
+                  color: _focus.hasFocus ? AtColors.ink : AtGlassTokens.border(),
+                  width: _focus.hasFocus ? 1.5 : 1,
+                ),
+              ),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               child: field,
             ),

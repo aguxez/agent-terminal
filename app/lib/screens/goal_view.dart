@@ -1348,8 +1348,7 @@ class _GoalScreenState extends State<GoalScreen>
     final goal = read.goal;
     final docked = _docked(read);
     final question = _question(read, docked);
-    return Container(
-      decoration: BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))),
+    return Padding(
       padding: EdgeInsets.only(bottom: bottomGap(context)),
       child: Column(
         mainAxisSize: MainAxisSize.min,

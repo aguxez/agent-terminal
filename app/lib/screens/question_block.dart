@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -154,7 +155,11 @@ class QuestionBlock extends StatelessWidget {
       child: Container(
         padding: framed ? const EdgeInsets.all(AtSpace.space4) : EdgeInsets.zero,
         decoration: framed
-            ? BoxDecoration(color: surface ?? AtColors.paper, border: Border.all(color: AtColors.line))
+            ? BoxDecoration(
+                color: surface ?? AtColors.paper,
+                borderRadius: BorderRadius.circular(AtGlassRadii.card),
+                border: Border.all(color: AtGlassTokens.border()),
+              )
             : null,
         child: _Arrival(
           arrivalKey: arrivalKey,

@@ -4,6 +4,7 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../state/app_state.dart';
@@ -300,10 +301,12 @@ class _Chip extends StatelessWidget {
           child: Container(
             height: AtSizes.hit,
             alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
             decoration: BoxDecoration(
+              color: selected ? AtColors.ink : AtGlassTokens.tonalWell(),
+              borderRadius: BorderRadius.circular(AtGlassRadii.pill),
               border: Border.all(
-                color: selected ? AtColors.ink : AtColors.line,
+                color: selected ? AtColors.ink : AtGlassTokens.border(),
                 width: selected ? 1.5 : 1,
               ),
             ),
@@ -316,7 +319,7 @@ class _Chip extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: AtText.mono.copyWith(
                   fontSize: AtType.textMono,
-                  color: onTap == null ? AtColors.mu : (selected ? AtColors.ink : AtColors.ink2),
+                  color: onTap == null ? AtColors.mu : (selected ? AtColors.paper : AtColors.ink2),
                 ),
               ),
             ),

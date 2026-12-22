@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:redil/design/glass.dart';
 import 'package:redil/design/pane.dart';
 import 'package:redil/design/style.dart';
 import 'package:redil/design/tokens.dart';
@@ -39,9 +40,10 @@ void main() {
 
     final pane = tester.getRect(find.byType(SheetSurface));
     expect(pane.width, AtSizes.paneW, reason: 'the pane is 480 wide');
-    expect(pane.right, 1203, reason: 'it sits on the window edge');
-    expect(pane.left, 1203 - AtSizes.paneW);
-    expect(pane.height, 752, reason: 'a pane takes the height, not a sheet\'s own');
+    expect(pane.right, 1203 - 12, reason: 'it floats 12px from the window edge');
+    expect(pane.left, 1203 - 12 - AtSizes.paneW);
+    expect(pane.height, 752 - 24, reason: 'a floating pane keeps a 12px vertical margin');
+    expect(find.byType(AtGlass), findsOneWidget, reason: 'docked pane is framed in floating Liquid Glass');
     expect(atPaneDocked.value, isTrue, reason: 'the screen gives up the column');
 
     Navigator.of(ctx).pop();
@@ -73,12 +75,13 @@ void main() {
         );
 
     await tester.pumpWidget(surface(docked: true));
-    expect(find.descendant(of: find.byType(SheetSurface), matching: find.byType(Container)), findsNothing,
-        reason: 'the pane owns the paper and the edge');
+    expect(find.descendant(of: find.byType(SheetSurface), matching: find.byType(AtM3eSurface)), findsNothing,
+        reason: 'the pane owns the glass frame and the edge');
 
     await tester.pumpWidget(surface(docked: false));
-    expect(find.descendant(of: find.byType(SheetSurface), matching: find.byType(Container)), findsNWidgets(2),
-        reason: 'a sheet keeps its paper and its 32x3 grab');
+    expect(find.descendant(of: find.byType(SheetSurface), matching: find.byType(AtM3eSurface)), findsOneWidget,
+        reason: 'a sheet keeps its detached M3E surface and grab bar');
+    expect(tester.widget<AtM3eSurface>(find.byType(AtM3eSurface)).grabHandle, isTrue);
   });
 
   testWidgets('a screen beside a docked pane keeps the rest of the window', (tester) async {

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io' show FileSystemException;
 
+import 'package:redil/design/glass.dart';
 import 'package:redil/design/style.dart';
 import 'package:redil/design/tokens.dart';
 import 'package:redil/native/fake_at_native.dart';
@@ -226,14 +227,14 @@ void main() {
     _phone(tester);
     await tester.pumpWidget(_screen(_state()));
     final bottom = tester.getBottomLeft(find.byType(TextField).hitTestable()).dy;
-    final box = tester.getRect(find.ancestor(of: find.byType(TextField), matching: find.byType(Container)).first);
+    final box = tester.getRect(find.ancestor(of: find.byType(TextField), matching: find.byType(AtGlass)).first);
     expect(915 - box.bottom, 28);
     expect(bottom, lessThan(915 - 28));
 
     _phone(tester, gestureBar: 24);
     await tester.pumpWidget(_screen(_state()));
     await tester.pumpAndSettle();
-    final lifted = tester.getRect(find.ancestor(of: find.byType(TextField), matching: find.byType(Container)).first);
+    final lifted = tester.getRect(find.ancestor(of: find.byType(TextField), matching: find.byType(AtGlass)).first);
     expect(915 - lifted.bottom, 36, reason: '12px above a 24px bar');
   });
 

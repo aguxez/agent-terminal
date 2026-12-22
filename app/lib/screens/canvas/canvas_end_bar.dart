@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../design/glass.dart';
 import '../../design/motion.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
@@ -128,9 +129,10 @@ class _EndBarState extends State<EndBar> with TickerProviderStateMixin {
         constraints: const BoxConstraints(minWidth: 220, minHeight: AtSizes.btnH),
         decoration: BoxDecoration(
           color: notice is EndActing ? AtColors.stFailed : AtColors.paper,
-          boxShadow: const [BoxShadow(color: Color(0x1F000000), blurRadius: 20, offset: Offset(0, 6))],
+          borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+          border: Border.all(color: AtColors.stFailed),
+          boxShadow: AtGlassTokens.ambientShadow(elevated: false),
         ),
-        foregroundDecoration: BoxDecoration(border: Border.all(color: AtColors.stFailed)),
         child: Center(
           widthFactor: 1,
           heightFactor: 1,

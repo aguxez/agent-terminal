@@ -10,13 +10,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/focus_ring.dart';
+import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
 import '../../state/media.dart';
 import '../composer.dart' show KeyboardFocusGuard;
-import '../../design/focus_ring.dart';
 import '../media_tiles.dart';
 import 'canvas_foot.dart' show TextKey;
 import 'tap_away.dart';
@@ -346,17 +347,23 @@ class NoteTile extends StatelessWidget {
         ],
       ),
     );
+    final radius = BorderRadius.circular(AtGlassRadii.card);
     final box = DecoratedBox(
       decoration: BoxDecoration(
-        color: mine ? AtColors.ink : AtColors.tile,
+        color: mine ? AtColors.ink : AtGlassTokens.glassFill(strong: true),
+        borderRadius: radius,
         border: field != null
             ? Border.all(color: AtColors.accText, width: 1.5)
             : mine
                 ? null
-                : Border.all(color: AtColors.line),
+                : Border.all(color: AtGlassTokens.border()),
+        boxShadow: AtGlassTokens.ambientShadow(elevated: false),
       ),
-      // The measured box holds; a stray pixel of text never paints an overflow.
-      child: OverflowBox(alignment: Alignment.topCenter, minHeight: 0, maxHeight: double.infinity, child: body),
+      child: ClipRRect(
+        borderRadius: radius,
+        // The measured box holds; a stray pixel of text never paints an overflow.
+        child: OverflowBox(alignment: Alignment.topCenter, minHeight: 0, maxHeight: double.infinity, child: body),
+      ),
     );
     final marked = CustomPaint(foregroundPainter: gathered ? _Gathered(AtColors.accText) : null, child: box);
     final scaled = AnimatedScale(
@@ -370,7 +377,9 @@ class NoteTile extends StatelessWidget {
       return Semantics(
         container: true,
         explicitChildNodes: true,
-        child: field == null ? scaled : TextFieldTapRegion(child: scaled),
+        child: field == null
+            ? scaled
+            : TextFieldTapRegion(child: Listener(behavior: HitTestBehavior.opaque, child: scaled)),
       );
     }
     final pressable = FocusRing(
@@ -458,7 +467,10 @@ class _FileLine extends StatelessWidget {
                   top: 0,
                   bottom: 0,
                   child: DecoratedBox(
-                    decoration: BoxDecoration(border: Border.all(color: AtColors.accText, width: 2)),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AtGlassRadii.control),
+                      border: Border.all(color: AtColors.accText, width: 2),
+                    ),
                   ),
                 ),
             ],
@@ -495,8 +507,8 @@ class _Gathered extends CustomPainter {
   final Color color;
 
   @override
-  void paint(Canvas canvas, Size size) => canvas.drawRect(
-        (Offset.zero & size).inflate(3),
+  void paint(Canvas canvas, Size size) => canvas.drawRRect(
+        RRect.fromRectAndRadius((Offset.zero & size).inflate(3), const Radius.circular(AtGlassRadii.card + 3)),
         Paint()
           ..color = color
           ..style = PaintingStyle.stroke
@@ -609,7 +621,8 @@ class _AnswerState extends State<_Answer> {
         padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
         decoration: BoxDecoration(
           color: AtColors.paper,
-          border: Border.all(color: _focus.hasFocus ? AtColors.ink : AtColors.line, width: _focus.hasFocus ? 1.5 : 1),
+          borderRadius: BorderRadius.circular(AtGlassRadii.control),
+          border: Border.all(color: _focus.hasFocus ? AtColors.ink : AtGlassTokens.border(), width: _focus.hasFocus ? 1.5 : 1),
         ),
         child: Semantics(
           label: 'Or say it your way',
@@ -658,7 +671,11 @@ class LoosePile extends StatelessWidget {
           onTap: onTap,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: _padX, vertical: _padY),
-            color: AtColors.ink,
+            decoration: BoxDecoration(
+              color: AtColors.ink,
+              borderRadius: BorderRadius.circular(AtGlassRadii.card),
+              boxShadow: AtGlassTokens.ambientShadow(elevated: false),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,

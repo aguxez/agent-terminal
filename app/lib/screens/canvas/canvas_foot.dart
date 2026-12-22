@@ -7,12 +7,13 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/focus_ring.dart';
+import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_acts.dart';
 import '../../state/canvas_model.dart';
 import '../composer.dart';
-import '../../design/focus_ring.dart';
 import 'canvas_desk.dart';
 import 'canvas_over.dart' show CanvasRefused;
 
@@ -81,60 +82,56 @@ class CanvasFoot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final count = desk.gathered.length;
-    final still = MediaQuery.disableAnimationsOf(context);
-    final bar = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // The count and its keys share a line; where they cannot, the keys go
-        // under it, and onto more lines at large text, none of them cut.
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Semantics(
-              liveRegion: true,
-              child: Text('$count gathered', maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui),
-            ),
-            Wrap(
-              spacing: AtSpace.space1,
-              children: [
-                if (desk.thoughtMore case final more?)
-                  TextKey(
-                    'all ${more.count}',
-                    label: 'Gather all ${more.count} notes',
-                    onTap: desk.gatherThoughtAll,
-                    color: AtColors.accText,
-                    padding: 6,
-                  ),
-                TextKey('add to goal…', onTap: desk.aside.homes.isEmpty ? null : onAddToGoal, ink: true, padding: 6),
-                TextKey('discard', onTap: desk.discard, ink: true, padding: 6),
-                TextKey('clear', onTap: desk.clear, ink: true, padding: 6),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: AtSpace.space2),
-        ButtonPair(
-          first: AtButton(
-            label: 'Think it through',
-            look: ButtonLook.ghost,
-            small: true,
-            onPressed: desk.picked.any((card) => card.note != null) ? desk.think : null,
+    final bar = AtGlass(
+      borderRadius: AtGlassRadii.chrome,
+      strong: true,
+      padding: const EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space3, AtSpace.space4, AtSpace.space3),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // The count and its keys share a line; where they cannot, the keys go
+          // under it, and onto more lines at large text, none of them cut.
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Semantics(
+                liveRegion: true,
+                child: Text('$count gathered', maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui),
+              ),
+              Wrap(
+                spacing: AtSpace.space1,
+                children: [
+                  if (desk.thoughtMore case final more?)
+                    TextKey(
+                      'all ${more.count}',
+                      label: 'Gather all ${more.count} notes',
+                      onTap: desk.gatherThoughtAll,
+                      color: AtColors.accText,
+                      padding: 6,
+                    ),
+                  TextKey('add to goal…', onTap: desk.aside.homes.isEmpty ? null : onAddToGoal, ink: true, padding: 6),
+                  TextKey('discard', onTap: desk.discard, ink: true, padding: 6),
+                  TextKey('clear', onTap: desk.clear, ink: true, padding: 6),
+                ],
+              ),
+            ],
           ),
-          second: AtButton(label: 'Make a goal', small: true, onPressed: desk.makeGoal),
-        ),
-      ],
+          const SizedBox(height: AtSpace.space2),
+          ButtonPair(
+            first: AtButton(
+              label: 'Think it through',
+              look: ButtonLook.ghost,
+              small: true,
+              onPressed: desk.picked.any((card) => card.note != null) ? desk.think : null,
+            ),
+            second: AtButton(label: 'Make a goal', small: true, onPressed: desk.makeGoal),
+          ),
+        ],
+      ),
     );
-    return still
-        ? bar
-        : TweenAnimationBuilder<double>(
-            tween: Tween(begin: 0, end: 1),
-            duration: AtMotion.tFade,
-            curve: AtMotion.easeOut,
-            builder: (context, in_, child) => Opacity(opacity: in_, child: child),
-            child: bar,
-          );
+    return _GlassBarEntrance(child: bar);
   }
 }
 
@@ -150,7 +147,6 @@ class GoalSelectFoot extends StatelessWidget {
   Widget build(BuildContext context) {
     final ids = [for (final goal in model.goals) if (desk.selectedGoals.contains(goal.id)) goal.id];
     final count = ids.length;
-    final still = MediaQuery.disableAnimationsOf(context);
     var allLinked = count >= 2;
     if (allLinked) {
       for (var i = 0; i < ids.length && allLinked; i++) {
@@ -163,48 +159,73 @@ class GoalSelectFoot extends StatelessWidget {
       }
     }
     final label = count == 1 ? '1 goal selected' : '$count goals selected';
-    final bar = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Semantics(
-              liveRegion: true,
-              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui),
-            ),
-            TextKey('clear', onTap: desk.clearGoals, ink: true, padding: 6),
-          ],
-        ),
-        const SizedBox(height: AtSpace.space2),
-        if (count < 2)
-          Padding(
-            padding: const EdgeInsets.only(bottom: AtSpace.space1),
-            child: Text(
-              'select another goal to link',
-              style: AtText.mono.copyWith(color: AtColors.mu),
-            ),
-          )
-        else
-          AtButton(
-            label: allLinked ? 'Unlink goals' : 'Link goals',
-            look: allLinked ? ButtonLook.ghost : ButtonLook.primary,
-            small: true,
-            onPressed: () => desk.linkSelected(model),
+    final bar = AtGlass(
+      borderRadius: AtGlassRadii.chrome,
+      strong: true,
+      padding: const EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space3, AtSpace.space4, AtSpace.space3),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Semantics(
+                liveRegion: true,
+                child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui),
+              ),
+              TextKey('clear', onTap: desk.clearGoals, ink: true, padding: 6),
+            ],
           ),
-      ],
+          const SizedBox(height: AtSpace.space2),
+          if (count < 2)
+            Padding(
+              padding: const EdgeInsets.only(bottom: AtSpace.space1),
+              child: Text(
+                'select another goal to link',
+                style: AtText.mono.copyWith(color: AtColors.mu),
+              ),
+            )
+            else
+              AtButton(
+                label: allLinked ? 'Unlink goals' : 'Link goals',
+                look: allLinked ? ButtonLook.ghost : ButtonLook.primary,
+                small: true,
+                onPressed: () => desk.linkSelected(model),
+              ),
+        ],
+      ),
     );
-    return still
-        ? bar
-        : TweenAnimationBuilder<double>(
-            tween: Tween(begin: 0, end: 1),
-            duration: AtMotion.tFade,
-            curve: AtMotion.easeOut,
-            builder: (context, in_, child) => Opacity(opacity: in_, child: child),
-            child: bar,
-          );
+    return _GlassBarEntrance(child: bar);
+  }
+}
+
+class _GlassBarEntrance extends StatelessWidget {
+  const _GlassBarEntrance({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: AtMotion.tEnter,
+      curve: AtMotion.easeOut,
+      builder: (context, in_, child) => Opacity(
+        opacity: in_,
+        child: Transform.translate(
+          offset: Offset(0, 8 * (1 - in_)),
+          child: Transform.scale(
+            scale: 0.95 + 0.05 * in_,
+            alignment: Alignment.bottomCenter,
+            child: child,
+          ),
+        ),
+      ),
+      child: child,
+    );
   }
 }
 
@@ -347,17 +368,18 @@ class _MicState extends State<_Mic> {
             onHorizontalDragStart: (_) {},
             child: AnimatedScale(
               scale: _down ? 0.97 : 1,
-              duration: AtMotion.tPress,
+              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tPress,
               curve: AtMotion.easeOut,
               child: AnimatedContainer(
-                duration: AtMotion.tFade,
+                duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFade,
                 curve: Curves.ease,
                 width: AtSizes.hit,
                 height: AtSizes.hit,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: live ? AtColors.ink : AtColors.bg,
-                  border: Border.all(color: live ? AtColors.ink : AtColors.line),
+                  color: live ? AtColors.ink : AtGlassTokens.tonalWell(),
+                  borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+                  border: Border.all(color: live ? AtColors.ink : AtGlassTokens.border()),
                 ),
                 child: Glyph(GlyphShape.mic, size: 20, color: live ? AtColors.paper : AtColors.ink),
               ),

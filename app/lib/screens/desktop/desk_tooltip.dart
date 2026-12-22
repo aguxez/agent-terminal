@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/widgets.dart';
 
+import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import 'desk_kbd.dart';
@@ -166,28 +167,31 @@ class _DeskTooltipState extends State<DeskTooltip> with SingleTickerProviderStat
     final still = MediaQuery.disableAnimationsOf(context);
     final detail = widget.detail;
     final keys = widget.keys;
-    final text = AtText.small.copyWith(color: AtColors.bg, height: AtType.leadingUi, decoration: TextDecoration.none);
-    final tip = Container(
-      constraints: const BoxConstraints(maxWidth: 280),
-      padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2, vertical: 6),
-      color: AtColors.ink,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: AtSpace.space2,
-        children: [
-          Flexible(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(widget.message, style: text),
-                if (detail != null)
-                  Text(detail, style: AtText.label.copyWith(color: AtColors.muInv, decoration: TextDecoration.none)),
-              ],
+    final text = AtText.small.copyWith(color: AtColors.ink, height: AtType.leadingUi, decoration: TextDecoration.none);
+    final tip = AtGlass(
+      borderRadius: AtGlassRadii.pill,
+      strong: true,
+      padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3, vertical: 6),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 280),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: AtSpace.space2,
+          children: [
+            Flexible(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(widget.message, style: text),
+                  if (detail != null)
+                    Text(detail, style: AtText.label.copyWith(color: AtColors.mu, decoration: TextDecoration.none)),
+                ],
+              ),
             ),
-          ),
-          if (keys != null) DeskKbd(keys, inverted: true),
-        ],
+            if (keys != null) DeskKbd(keys),
+          ],
+        ),
       ),
     );
     return Positioned.fill(

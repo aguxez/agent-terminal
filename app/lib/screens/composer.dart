@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/focus_ring.dart';
+import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -71,7 +72,11 @@ final class Dictation extends ChangeNotifier {
       reverseCurve: AtMotion.reverseEaseOut,
     );
     _landed = AnimationController(vsync: vsync, duration: AtMotion.tFade, value: 1);
-    _landedCurve = CurvedAnimation(parent: _landed, curve: Curves.ease);
+    _landedCurve = CurvedAnimation(
+      parent: _landed,
+      curve: AtMotion.easeOut,
+      reverseCurve: AtMotion.reverseEaseOut,
+    );
     focusNode.onKeyEvent = _onKey;
   }
 
@@ -517,12 +522,8 @@ class ComposerRow extends StatelessWidget {
     final base = textStyle ?? AtText.body;
     final landed = dictation?.landed.value ?? 1;
     final box = Container(
-      constraints: const BoxConstraints(minHeight: 44, maxHeight: 120),
-      decoration: BoxDecoration(
-        color: AtColors.tile,
-        border: Border.all(color: AtColors.line),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+      constraints: const BoxConstraints(minHeight: 40, maxHeight: 120),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
       // Above the field's own node, so a screen's handler there runs first.
       child: Focus(
         canRequestFocus: false,
@@ -575,94 +576,99 @@ class ComposerRow extends StatelessWidget {
         ),
       ),
     );
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        // The listening row is the composer row with three parts opened up, so
-        // the box never jumps. They have no width while the row is idle.
-        ListenSlot(
-          animation: dictation?.listen ?? const AlwaysStoppedAnimation(0),
-          child: Padding(
-            padding: const EdgeInsets.only(right: 4),
-            child: Semantics(
-              button: true,
-              label: 'Cancel dictation',
-              onTap: dictation?.phase == DictationPhase.listening ? dictation!.cancel : null,
-              excludeSemantics: true,
-              child: Pressable(
+    return AtGlass(
+      borderRadius: AtGlassRadii.chrome,
+      strong: true,
+      padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          // The listening row is the composer row with three parts opened up, so
+          // the box never jumps. They have no width while the row is idle.
+          ListenSlot(
+            animation: dictation?.listen ?? const AlwaysStoppedAnimation(0),
+            child: Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Semantics(
+                button: true,
+                label: 'Cancel dictation',
                 onTap: dictation?.phase == DictationPhase.listening ? dictation!.cancel : null,
-                child: const SizedBox(
-                  width: AtSizes.hit,
-                  height: AtSizes.hit,
-                  child: Center(child: Glyph(GlyphShape.close, size: 20)),
-                ),
-              ),
-            ),
-          ),
-        ),
-        Expanded(
-          // One shape whether listening or not, so the field is never rebuilt.
-          child: Semantics(
-            liveRegion: voicing ? true : null,
-            label: dictation?.phase == DictationPhase.listening
-                ? 'Listening. What you already typed is kept.'
-                : null,
-            child: Stack(
-              children: [
-                box,
-                if (voicing && dictation != null)
-                  Positioned(
-                    left: 12,
-                    right: 12,
-                    bottom: 0,
-                    height: EdgeWave.height,
-                    child: EdgeWave(levels: dictation.levels, reveal: dictation.listen),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        if (tray != null)
-          AttachTray(
-            animation: tray,
-            open: trayOpen,
-            attach: attach,
-            mic: mic,
-            onAttach: onAttach,
-            onMic: onMic,
-          ),
-        const SizedBox(width: AtSpace.space2),
-        ListenSlot(
-          animation: dictation?.listen ?? const AlwaysStoppedAnimation(0),
-          child: Container(
-            height: AtSizes.hit,
-            constraints: const BoxConstraints(minWidth: 32),
-            margin: const EdgeInsets.only(right: 8),
-            alignment: Alignment.centerRight,
-            child: ExcludeSemantics(
-              child: ValueListenableBuilder(
-                valueListenable: dictation?.seconds ?? ValueNotifier<int>(0),
-                builder: (context, seconds, _) => Text(
-                  '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}',
-                  style: AtText.mono.copyWith(
-                    fontSize: 12,
-                    color: AtColors.ink,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                excludeSemantics: true,
+                child: Pressable(
+                  onTap: dictation?.phase == DictationPhase.listening ? dictation!.cancel : null,
+                  child: const SizedBox(
+                    width: AtSizes.hit,
+                    height: AtSizes.hit,
+                    child: Center(child: Glyph(GlyphShape.close, size: 20)),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-        if (voicing && dictation != null)
-          DoneSquare(
-            animation: dictation.listen,
-            onTap: dictation.phase == DictationPhase.listening ? dictation.finish : null,
-            child: enter,
-          )
-        else
-          enter,
-      ],
+          Expanded(
+            // One shape whether listening or not, so the field is never rebuilt.
+            child: Semantics(
+              liveRegion: voicing ? true : null,
+              label: dictation?.phase == DictationPhase.listening
+                  ? 'Listening. What you already typed is kept.'
+                  : null,
+              child: Stack(
+                children: [
+                  box,
+                  if (voicing && dictation != null)
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 0,
+                      height: EdgeWave.height,
+                      child: EdgeWave(levels: dictation.levels, reveal: dictation.listen),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (tray != null)
+            AttachTray(
+              animation: tray,
+              open: trayOpen,
+              attach: attach,
+              mic: mic,
+              onAttach: onAttach,
+              onMic: onMic,
+            ),
+          const SizedBox(width: AtSpace.space2),
+          ListenSlot(
+            animation: dictation?.listen ?? const AlwaysStoppedAnimation(0),
+            child: Container(
+              height: AtSizes.hit,
+              constraints: const BoxConstraints(minWidth: 32),
+              margin: const EdgeInsets.only(right: 8),
+              alignment: Alignment.centerRight,
+              child: ExcludeSemantics(
+                child: ValueListenableBuilder(
+                  valueListenable: dictation?.seconds ?? ValueNotifier<int>(0),
+                  builder: (context, seconds, _) => Text(
+                    '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}',
+                    style: AtText.mono.copyWith(
+                      fontSize: 12,
+                      color: AtColors.ink,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (voicing && dictation != null)
+            DoneSquare(
+              animation: dictation.listen,
+              onTap: dictation.phase == DictationPhase.listening ? dictation.finish : null,
+              child: enter,
+            )
+          else
+            enter,
+        ],
+      ),
     );
   }
 }
@@ -773,11 +779,23 @@ class _EnterSlotState extends State<EnterSlot> with SingleTickerProviderStateMix
     final stop = widget.stop;
     final send = widget.onSend;
     final ring = stop ? AtColors.ink : send == null ? AtColors.line : AtColors.acc;
+    final pill = BorderRadius.circular(AtGlassRadii.pill);
     final outline = DecoratedBox(
-      decoration: BoxDecoration(border: Border.all(color: ring, width: 1.5)),
+      decoration: BoxDecoration(
+        borderRadius: pill,
+        border: Border.all(color: ring, width: 1.5),
+      ),
       child: Center(
         child: stop || _fromStop
-            ? SizedBox.square(dimension: 12, child: ColoredBox(color: AtColors.ink))
+            ? SizedBox.square(
+                dimension: 12,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: AtColors.ink,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
+              )
             // Not a Text: the one ↵ the fill carries is the slot's label to readers and finders.
             : RichText(
                 textScaler: MediaQuery.textScalerOf(context),
@@ -785,9 +803,8 @@ class _EnterSlotState extends State<EnterSlot> with SingleTickerProviderStateMix
               ),
       ),
     );
-    return SizedBox(
-      width: 48,
-      height: AtSizes.hit,
+    return SizedBox.square(
+      dimension: AtSizes.hit,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -806,7 +823,10 @@ class _EnterSlotState extends State<EnterSlot> with SingleTickerProviderStateMix
             animation: _fill,
             builder: (context, fill) => stop && _fill.value == 0
                 ? const SizedBox.shrink()
-                : SweepClip(part: _fill.value, child: fill),
+                : ClipRRect(
+                    borderRadius: pill,
+                    child: SweepClip(part: _fill.value, child: fill),
+                  ),
             child: ExcludeFocus(excluding: stop || send == null, child: IgnorePointer(
               ignoring: stop || send == null,
               child: _named(
@@ -928,10 +948,16 @@ class _TrayButton extends StatelessWidget {
         excludeSemantics: true,
         child: Pressable(
           onTap: onTap,
-          child: SizedBox(
+          child: Container(
             width: AtSizes.hit,
             height: AtSizes.hit,
-            child: Center(child: Glyph(shape, size: 22)),
+            margin: const EdgeInsets.only(right: 4),
+            decoration: BoxDecoration(
+              color: AtGlassTokens.tonalWell(),
+              borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+              border: Border.all(color: AtGlassTokens.border()),
+            ),
+            child: Center(child: Glyph(shape, size: 20)),
           ),
         ),
       );
@@ -1098,7 +1124,12 @@ class DoneSquare extends StatelessWidget {
               Positioned.fill(
                 child: FadeTransition(
                   opacity: animation,
-                  child: ColoredBox(color: AtColors.ink),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: AtColors.ink,
+                      borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+                    ),
+                  ),
                 ),
               ),
               AnimatedBuilder(
