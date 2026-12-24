@@ -15,7 +15,6 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/layout.dart';
 import '../design/pane.dart';
@@ -1513,32 +1512,37 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// and the list come and go.
   Widget _footWith({required Widget input, Widget? lead}) {
     final rows = widget.state.connection == Connection.live ? _slashRows : null;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ?lead,
-        // With the keyboard up the list gives way, never the box under it.
-        if (rows != null)
-          Flexible(
-            key: const ValueKey('slash'),
-            child: Padding(
-              padding: EdgeInsets.only(top: lead == null ? 0 : 8),
-              child: SlashList(
-                rows: rows,
-                query: slashQuery(_input.text) ?? '',
-                selected: _slashSel.clamp(0, rows.length - 1),
-                onPick: _pickSlash,
-                ruleAbove: lead != null,
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: AtColors.line)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ?lead,
+          // With the keyboard up the list gives way, never the box under it.
+          if (rows != null)
+            Flexible(
+              key: const ValueKey('slash'),
+              child: Padding(
+                padding: EdgeInsets.only(top: lead == null ? 0 : 8),
+                child: SlashList(
+                  rows: rows,
+                  query: slashQuery(_input.text) ?? '',
+                  selected: _slashSel.clamp(0, rows.length - 1),
+                  onPick: _pickSlash,
+                  ruleAbove: lead != null,
+                ),
               ),
             ),
+          Padding(
+            key: const ValueKey('input'),
+            padding: EdgeInsets.fromLTRB(AtSpace.edgeInput, lead != null && rows == null ? 6 : 10, AtSpace.edgeInput, bottomGap(context)),
+            child: input,
           ),
-        Padding(
-          key: const ValueKey('input'),
-          padding: EdgeInsets.fromLTRB(AtSpace.edgeInput, lead != null && rows == null ? 6 : 10, AtSpace.edgeInput, bottomGap(context)),
-          child: input,
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1631,9 +1635,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                                   decoration: BoxDecoration(
                                     color: (key == null && _ctrl)
                                         ? AtColors.ink
-                                        : AtGlassTokens.tonalWell(),
-                                    borderRadius: BorderRadius.circular(AtGlassRadii.control),
-                                    border: Border.all(color: AtGlassTokens.border()),
+                                        : AtColors.paper,
+                                    border: Border.all(color: AtColors.line),
                                   ),
                                   child: Text(
                                     label,
@@ -1669,9 +1672,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
                     decoration: BoxDecoration(
-                      color: AtGlassTokens.tonalWell(),
-                      borderRadius: BorderRadius.circular(AtGlassRadii.control),
-                      border: Border.all(color: AtGlassTokens.border()),
+                      color: AtColors.tile,
+                      border: Border.all(color: AtColors.line),
                     ),
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     alignment: Alignment.centerLeft,
@@ -1743,11 +1745,7 @@ class _GoalChip extends StatelessWidget {
         child: Container(
           constraints: const BoxConstraints(minHeight: AtSizes.hit, minWidth: AtSizes.hit),
           padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
-          decoration: BoxDecoration(
-            color: AtGlassTokens.tonalWell(),
-            borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-            border: Border.all(color: AtGlassTokens.border()),
-          ),
+          decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
           child: Center(widthFactor: 1, heightFactor: 1, child: Text('#$goal ›', style: AtText.mono)),
         ),
       ),

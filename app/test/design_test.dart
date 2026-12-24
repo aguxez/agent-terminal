@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show MaterialApp;
-import 'package:redil/design/glass.dart';
+import 'package:redil/design/native_overlay.dart';
 import 'package:redil/design/style.dart';
 import 'package:redil/design/tokens.dart';
 
@@ -13,64 +15,31 @@ Widget _app(Widget child, {bool highContrast = false}) => MediaQuery(
       ),
     );
 
+void _expectNoBorderRadius(Finder root) {
+  for (final element in find.descendant(of: root, matching: find.byType(Container)).evaluate()) {
+    final widget = element.widget as Container;
+    if (widget.decoration case final BoxDecoration dec) {
+      expect(dec.borderRadius, isNull);
+    }
+    if (widget.foregroundDecoration case final BoxDecoration dec) {
+      expect(dec.borderRadius, isNull);
+    }
+  }
+  for (final element in find.descendant(of: root, matching: find.byType(DecoratedBox)).evaluate()) {
+    final widget = element.widget as DecoratedBox;
+    if (widget.decoration case final BoxDecoration dec) {
+      expect(dec.borderRadius, isNull);
+    }
+  }
+}
+
 void main() {
-  tearDown(() => AtColors.current = AtPalette.light);
-
-  test('AtGlassRadii defines the locked Refraction radii', () {
-    expect(AtGlassRadii.pill, 999.0);
-    expect(AtGlassRadii.sheet, 28.0);
-    expect(AtGlassRadii.chrome, 24.0);
-    expect(AtGlassRadii.region, 22.0);
-    expect(AtGlassRadii.menu, 24.0);
-    expect(AtGlassRadii.card, 18.0);
-    expect(AtGlassRadii.control, 14.0);
-    expect(AtGlassRadii.chip, 999.0);
-  });
-
-  test('AtGlassTokens adapts to AtColors.current light and dark palettes', () {
+  tearDown(() {
     AtColors.current = AtPalette.light;
-    expect(AtGlassTokens.isDark, isFalse);
-    final lightFill = AtGlassTokens.glassFill();
-    expect(lightFill.a, closeTo(0.68, 0.02));
-    expect(AtGlassTokens.glassFill(highContrast: true), AtPalette.light.paper);
-    expect(AtGlassTokens.ambientShadow().length, 2);
-
-    AtColors.current = AtPalette.dark;
-    expect(AtGlassTokens.isDark, isTrue);
-    final darkFill = AtGlassTokens.glassFill();
-    expect(darkFill.a, closeTo(0.66, 0.02));
-    expect(AtGlassTokens.glassFill(highContrast: true), AtPalette.dark.paper);
-    expect(AtGlassTokens.specularRim(), const Color.fromRGBO(255, 255, 255, 0.12));
+    debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('AtGlass uses BackdropFilter normally and disables blur in highContrast', (tester) async {
-    await tester.pumpWidget(_app(const AtGlass(child: Text('glass'))));
-    expect(find.byType(RepaintBoundary), findsWidgets);
-    expect(find.byType(ClipRRect), findsOneWidget);
-    expect(find.byType(BackdropFilter), findsOneWidget);
-
-    await tester.pumpWidget(_app(const AtGlass(child: Text('glass')), highContrast: true));
-    expect(find.byType(BackdropFilter), findsNothing);
-    expect(find.byType(ClipRRect), findsOneWidget);
-  });
-
-  testWidgets('AtM3eSurface renders optional grab handle pill', (tester) async {
-    await tester.pumpWidget(_app(const AtM3eSurface(grabHandle: true, child: Text('sheet'))));
-    expect(find.byType(ClipRRect), findsOneWidget);
-    expect(find.text('sheet'), findsOneWidget);
-    expect(
-      find.byWidgetPredicate((w) => w is SizedBox && w.width == 36 && w.height == 4),
-      findsOneWidget,
-    );
-
-    await tester.pumpWidget(_app(const AtM3eSurface(grabHandle: false, child: Text('menu'))));
-    expect(
-      find.byWidgetPredicate((w) => w is SizedBox && w.width == 36 && w.height == 4),
-      findsNothing,
-    );
-  });
-
-  testWidgets('AtButton uses M3E pill radius and preserves brand orange/dark ink', (tester) async {
+  testWidgets('AtButton is square with exact AtColors', (tester) async {
     await tester.pumpWidget(
       _app(
         Column(
@@ -83,28 +52,42 @@ void main() {
       ),
     );
 
+    final primary = find.widgetWithText(AtButton, 'Go');
+    _expectNoBorderRadius(primary);
     final primaryBox = tester.widget<Container>(
-      find.descendant(of: find.widgetWithText(AtButton, 'Go'), matching: find.byType(Container)),
+      find.descendant(of: primary, matching: find.byType(Container)),
     );
-    final primaryDec = primaryBox.decoration! as BoxDecoration;
-    expect(primaryDec.color, AtColors.acc);
-    expect(primaryDec.borderRadius, BorderRadius.circular(AtGlassRadii.pill));
+    expect(primaryBox.color ?? (primaryBox.decoration as BoxDecoration?)?.color, AtColors.acc);
 
+    final ghost = find.widgetWithText(AtButton, 'Ghost');
+    _expectNoBorderRadius(ghost);
     final ghostBox = tester.widget<Container>(
-      find.descendant(of: find.widgetWithText(AtButton, 'Ghost'), matching: find.byType(Container)),
+      find.descendant(of: ghost, matching: find.byType(Container)),
     );
-    final ghostDec = ghostBox.decoration! as BoxDecoration;
-    expect(ghostDec.borderRadius, BorderRadius.circular(AtGlassRadii.pill));
-    expect(ghostDec.border, isNotNull);
+    final ghostDec = (ghostBox.decoration ?? ghostBox.foregroundDecoration) as BoxDecoration?;
+    expect(ghostDec?.border, isNotNull);
   });
 
-  testWidgets('CodeTile uses 16px rounded corners', (tester) async {
+  testWidgets('CodeTile is square with exact AtColors.tile', (tester) async {
     await tester.pumpWidget(_app(const CodeTile('echo hi', label: 'cmd')));
+    final tile = find.byType(CodeTile);
+    _expectNoBorderRadius(tile);
     final box = tester.widget<Container>(
-      find.descendant(of: find.byType(CodeTile), matching: find.byType(Container)),
+      find.descendant(of: tile, matching: find.byType(Container)).first,
     );
-    final dec = box.decoration! as BoxDecoration;
-    expect(dec.borderRadius, BorderRadius.circular(16));
+    expect(box.color ?? (box.decoration as BoxDecoration?)?.color, AtColors.tile);
+  });
+
+  testWidgets('AtSwitch is square with exact AtColors', (tester) async {
+    await tester.pumpWidget(_app(AtSwitch(label: 'Toggle', value: true, onChanged: (_) {})));
+    final sw = find.byType(AtSwitch);
+    _expectNoBorderRadius(sw);
+    final track = tester.widget<AnimatedContainer>(
+      find.descendant(of: sw, matching: find.byType(AnimatedContainer)),
+    );
+    final dec = track.decoration as BoxDecoration?;
+    expect(dec?.borderRadius, isNull);
+    expect(dec?.color, AtColors.acc);
   });
 
   testWidgets('StatusDot preserves yellow #ffd400 with dark ink for blocked', (tester) async {
@@ -115,5 +98,56 @@ void main() {
     final dec = dot.decoration! as BoxDecoration;
     expect(dec.color, const Color(0xFFFFD400));
     expect(dec.border, isNotNull);
+  });
+
+  for (final platform in const [TargetPlatform.macOS, TargetPlatform.iOS]) {
+    testWidgets('Native overlays render LiquidGlassSurface on $platform and disable blur in highContrast', (tester) async {
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        for (final overlay in <Widget>[
+          const NativeOverlaySurface(child: Text('overlay')),
+          const NativeSheetSurface(child: Text('sheet')),
+          const NativeMenuSurface(child: Text('menu')),
+        ]) {
+          await tester.pumpWidget(_app(overlay));
+          expect(find.byType(LiquidGlassSurface), findsOneWidget);
+          expect(find.byType(M3ExpressiveSurface), findsNothing);
+          expect(find.byType(BackdropFilter), findsOneWidget);
+          expect(
+            find.descendant(of: find.byType(LiquidGlassSurface), matching: find.byType(RepaintBoundary)),
+            findsWidgets,
+          );
+
+          await tester.pumpWidget(_app(overlay, highContrast: true));
+          expect(find.byType(LiquidGlassSurface), findsOneWidget);
+          expect(find.byType(BackdropFilter), findsNothing);
+        }
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
+  testWidgets('Native overlays render M3ExpressiveSurface with zero BackdropFilter on Android', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      for (final overlay in <Widget>[
+        const NativeOverlaySurface(child: Text('overlay')),
+        const NativeSheetSurface(child: Text('sheet')),
+        const NativeMenuSurface(child: Text('menu')),
+      ]) {
+        await tester.pumpWidget(_app(overlay));
+        expect(find.byType(M3ExpressiveSurface), findsOneWidget);
+        expect(find.byType(LiquidGlassSurface), findsNothing);
+        expect(find.byType(BackdropFilter), findsNothing);
+        final surfaceBox = tester.widget<Container>(
+          find.descendant(of: find.byType(M3ExpressiveSurface), matching: find.byType(Container)).first,
+        );
+        final dec = surfaceBox.decoration! as BoxDecoration;
+        expect(dec.color, AtColors.paper);
+      }
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }

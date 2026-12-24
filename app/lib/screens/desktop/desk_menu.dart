@@ -7,7 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../design/glass.dart';
+import '../../design/native_overlay.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 
@@ -143,11 +143,12 @@ class _DeskMenuState extends State<_DeskMenu> with SingleTickerProviderStateMixi
   @override
   Widget build(BuildContext context) {
     final still = MediaQuery.disableAnimationsOf(context);
+    final overlayStyle = platformOverlayStyleOf(context);
     final menu = Semantics(
       container: true,
       explicitChildNodes: true,
-      child: AtM3eSurface(
-        borderRadius: AtGlassRadii.menu,
+      child: NativeMenuSurface(
+        radius: 16,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
           child: IntrinsicWidth(
@@ -155,7 +156,7 @@ class _DeskMenuState extends State<_DeskMenu> with SingleTickerProviderStateMixi
               padding: const EdgeInsets.all(6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [for (final item in widget.items) _row(item)],
+                children: [for (final item in widget.items) _row(item, overlayStyle)],
               ),
             ),
           ),
@@ -183,19 +184,19 @@ class _DeskMenuState extends State<_DeskMenu> with SingleTickerProviderStateMixi
     );
   }
 
-  Widget _row(DeskMenuItem item) => switch (item) {
+  Widget _row(DeskMenuItem item, PlatformOverlayStyle overlayStyle) => switch (item) {
         DeskMenuHeader(:final label) => Padding(
             padding: const EdgeInsets.fromLTRB(AtSpace.space3, AtSpace.space2, AtSpace.space3, AtSpace.space1),
             child: Lbl(label, maxLines: 2),
           ),
         DeskMenuSeparator() => Padding(
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2, vertical: AtSpace.space1),
-            child: Rule(color: AtGlassTokens.border()),
+            child: Rule(color: NativeOverlayChrome.separatorColor(overlayStyle)),
           ),
-        final DeskMenuAction action => _action(action),
+        final DeskMenuAction action => _action(action, overlayStyle),
       };
 
-  Widget _action(DeskMenuAction action) {
+  Widget _action(DeskMenuAction action, PlatformOverlayStyle overlayStyle) {
     final index = _enabled.indexOf(action);
     final lit = _lit && index >= 0 && index == _active;
     final note = action.note;
@@ -223,8 +224,8 @@ class _DeskMenuState extends State<_DeskMenu> with SingleTickerProviderStateMixi
               constraints: const BoxConstraints(minHeight: 36),
               padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
               decoration: BoxDecoration(
-                color: lit ? AtGlassTokens.tonalWell() : null,
-                borderRadius: BorderRadius.circular(AtGlassRadii.control),
+                color: lit ? NativeOverlayChrome.hoverFill(overlayStyle) : null,
+                borderRadius: BorderRadius.circular(NativeOverlayChrome.itemRadius(overlayStyle)),
               ),
               child: Row(
                 spacing: AtSpace.space3,

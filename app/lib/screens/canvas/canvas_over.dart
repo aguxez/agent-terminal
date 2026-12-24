@@ -11,7 +11,7 @@ import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/focus_ring.dart';
-import '../../design/glass.dart';
+import '../../design/native_overlay.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_acts.dart';
@@ -208,8 +208,8 @@ class CanvasCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final card = AtGlass(
-      borderRadius: AtGlassRadii.chrome,
+    final card = NativeOverlaySurface(
+      borderRadius: BorderRadius.circular(20),
       strong: true,
       padding: padding,
       child: child,
@@ -254,8 +254,8 @@ class BroughtButton extends StatelessWidget {
           onActivate: onTap,
           child: Pressable(
             onTap: onTap,
-            child: AtGlass(
-              borderRadius: AtGlassRadii.pill,
+            child: NativeOverlaySurface(
+              borderRadius: BorderRadius.circular(M3ExpressiveTokens.cornerFull),
               strong: true,
               padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
               child: ConstrainedBox(
@@ -325,11 +325,7 @@ class _UnseenState extends State<_Unseen> {
           child: _Untouched(
             untouched: !_focused,
             child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: AtGlassTokens.tonalSurface(),
-                borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-                border: Border.all(color: AtGlassTokens.border()),
-              ),
+              decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
               child: widget.child,
             ),
           ),

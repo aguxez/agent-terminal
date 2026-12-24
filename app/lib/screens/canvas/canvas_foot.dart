@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/focus_ring.dart';
-import '../../design/glass.dart';
+import '../../design/native_overlay.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_acts.dart';
@@ -82,8 +82,8 @@ class CanvasFoot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final count = desk.gathered.length;
-    final bar = AtGlass(
-      borderRadius: AtGlassRadii.chrome,
+    final bar = NativeOverlaySurface(
+      borderRadius: BorderRadius.circular(20),
       strong: true,
       padding: const EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space3, AtSpace.space4, AtSpace.space3),
       child: Column(
@@ -159,8 +159,8 @@ class GoalSelectFoot extends StatelessWidget {
       }
     }
     final label = count == 1 ? '1 goal selected' : '$count goals selected';
-    final bar = AtGlass(
-      borderRadius: AtGlassRadii.chrome,
+    final bar = NativeOverlaySurface(
+      borderRadius: BorderRadius.circular(20),
       strong: true,
       padding: const EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space3, AtSpace.space4, AtSpace.space3),
       child: Column(
@@ -377,9 +377,8 @@ class _MicState extends State<_Mic> {
                 height: AtSizes.hit,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: live ? AtColors.ink : AtGlassTokens.tonalWell(),
-                  borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-                  border: Border.all(color: live ? AtColors.ink : AtGlassTokens.border()),
+                  color: live ? AtColors.ink : AtColors.bg,
+                  border: Border.all(color: live ? AtColors.ink : AtColors.line),
                 ),
                 child: Glyph(GlyphShape.mic, size: 20, color: live ? AtColors.paper : AtColors.ink),
               ),

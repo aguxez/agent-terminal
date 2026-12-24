@@ -8,7 +8,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
-import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../proto/messages.dart';
@@ -219,11 +218,7 @@ class _Ground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        decoration: BoxDecoration(
-          color: AtGlassTokens.tonalWell(),
-          borderRadius: BorderRadius.circular(AtGlassRadii.card),
-          border: Border.all(color: AtGlassTokens.border()),
-        ),
+        color: AtColors.tile,
         padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3, vertical: AtSpace.space2),
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -12,7 +12,6 @@ import 'package:flutter/rendering.dart'
     show OverflowBoxFit, RenderAbstractViewport, RenderProxyBox, RenderProxySliver, ScrollDirection, SliverGeometry;
 import 'package:material_ui/material_ui.dart';
 
-import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -537,12 +536,8 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
             child: Pressable(
               onTap: toBottom,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                decoration: BoxDecoration(
-                  color: AtColors.ink,
-                  borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-                  boxShadow: AtGlassTokens.ambientShadow(elevated: false),
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                color: AtColors.ink,
                 child: Text('new below ↓', style: AtText.label.copyWith(color: AtColors.paper)),
               ),
             ),
@@ -1048,31 +1043,21 @@ class YouBlock extends StatelessWidget {
 
   /// The outline is drawn over the box, not around it, so the message keeps
   /// its size when it turns ink.
-  Widget _face({required bool outlined, required String label}) {
-    const radius = BorderRadius.only(
-      topLeft: Radius.circular(AtGlassRadii.card),
-      topRight: Radius.circular(AtGlassRadii.card),
-      bottomLeft: Radius.circular(AtGlassRadii.card),
-      bottomRight: Radius.circular(6),
-    );
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-      decoration: outlined ? null : BoxDecoration(color: AtColors.ink, borderRadius: radius),
-      foregroundDecoration: outlined
-          ? BoxDecoration(border: Border.all(color: AtColors.ink), borderRadius: radius)
-          : null,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: AtText.label.copyWith(color: outlined ? AtColors.mu : AtColors.muInv)),
-          const SizedBox(height: 6),
-          if (media.isNotEmpty) MessageMedia(media: media),
-          if (media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
-          if (text.isNotEmpty) _withCommand(text, AtText.body.copyWith(color: outlined ? AtColors.ink : AtColors.paper)),
-        ],
-      ),
-    );
-  }
+  Widget _face({required bool outlined, required String label}) => Container(
+    padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+    decoration: outlined ? null : BoxDecoration(color: AtColors.ink),
+    foregroundDecoration: outlined ? BoxDecoration(border: Border.all(color: AtColors.ink)) : null,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: AtText.label.copyWith(color: outlined ? AtColors.mu : AtColors.muInv)),
+        const SizedBox(height: 6),
+        if (media.isNotEmpty) MessageMedia(media: media),
+        if (media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
+        if (text.isNotEmpty) _withCommand(text, AtText.body.copyWith(color: outlined ? AtColors.ink : AtColors.paper)),
+      ],
+    ),
+  );
 }
 
 /// Under your message to a worker (decision CN): `hermes 01 was told`, or that

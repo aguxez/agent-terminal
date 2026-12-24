@@ -9,7 +9,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../design/glass.dart';
+import '../../design/native_overlay.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/app_state.dart';
@@ -116,6 +116,8 @@ class _DeskPaletteState extends State<DeskPalette> {
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
     final inset = MediaQuery.viewInsetsOf(context).bottom;
+    final overlayStyle = platformOverlayStyleOf(context);
+    final separator = Rule(color: NativeOverlayChrome.separatorColor(overlayStyle));
     return Padding(
       padding: EdgeInsets.only(top: screen.height * 0.12, bottom: inset),
       child: Align(
@@ -125,8 +127,8 @@ class _DeskPaletteState extends State<DeskPalette> {
             maxWidth: math.max(0, math.min(640, screen.width - 48)),
             maxHeight: math.max(0, math.min(560, screen.height - 120)),
           ),
-          child: AtM3eSurface(
-            borderRadius: AtGlassRadii.chrome,
+          child: NativeMenuSurface(
+            radius: 20,
             child: Material(
               type: MaterialType.transparency,
               child: Focus(
@@ -134,7 +136,7 @@ class _DeskPaletteState extends State<DeskPalette> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [_field(), Rule(color: AtGlassTokens.border()), Flexible(child: _results()), Rule(color: AtGlassTokens.border()), _foot()],
+                  children: [_field(), separator, Flexible(child: _results(overlayStyle)), separator, _foot()],
                 ),
               ),
             ),
@@ -145,15 +147,9 @@ class _DeskPaletteState extends State<DeskPalette> {
   }
 
   Widget _field() => Padding(
-        padding: const EdgeInsets.fromLTRB(AtSpace.space3, AtSpace.space3, AtSpace.space3, AtSpace.space2),
-        child: Container(
-          height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
-          decoration: BoxDecoration(
-            color: AtGlassTokens.tonalWell(),
-            borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-            border: Border.all(color: AtGlassTokens.border()),
-          ),
+        padding: const EdgeInsets.symmetric(horizontal: AtSpace.space4),
+        child: SizedBox(
+          height: 56,
           child: Row(
             spacing: AtSpace.space3,
             children: [
@@ -187,10 +183,10 @@ class _DeskPaletteState extends State<DeskPalette> {
         ),
       );
 
-  Widget _results() {
+  Widget _results(PlatformOverlayStyle overlayStyle) {
     final (:shown, :more) = _found;
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2, vertical: AtSpace.space1),
+      padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2, vertical: AtSpace.space2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -212,14 +208,14 @@ class _DeskPaletteState extends State<DeskPalette> {
                   maxLines: null,
                 ),
               ),
-            KeyedSubtree(key: index == _selected ? _selectedRow : null, child: _option(index, entry)),
+            KeyedSubtree(key: index == _selected ? _selectedRow : null, child: _option(index, entry, overlayStyle)),
           ],
         ],
       ),
     );
   }
 
-  Widget _option(int index, DeskSearchEntry entry) {
+  Widget _option(int index, DeskSearchEntry entry, PlatformOverlayStyle overlayStyle) {
     final selected = index == _selected;
     final keys = entry.shortcutKeys;
     return MergeSemantics(
@@ -237,11 +233,10 @@ class _DeskPaletteState extends State<DeskPalette> {
             onTap: () => _run(index),
             child: Container(
               constraints: const BoxConstraints(minHeight: AtSizes.hit),
-              padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3, vertical: AtSpace.space1),
+              padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2, vertical: AtSpace.space1),
               decoration: BoxDecoration(
-                color: selected ? AtColors.acc.withValues(alpha: 0.12) : null,
-                borderRadius: BorderRadius.circular(AtGlassRadii.control),
-                border: selected ? Border.all(color: AtColors.accText.withValues(alpha: 0.65)) : null,
+                color: selected ? NativeOverlayChrome.hoverFill(overlayStyle) : null,
+                borderRadius: BorderRadius.circular(NativeOverlayChrome.itemRadius(overlayStyle)),
               ),
               child: Row(
                 spacing: AtSpace.space3,

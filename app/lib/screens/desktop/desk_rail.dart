@@ -2,8 +2,6 @@
 /// its row, and an edge that drags it between marks and full.
 library;
 
-import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/physics.dart';
@@ -11,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../design/focus_ring.dart';
-import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../proto/messages.dart';
@@ -203,23 +200,22 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
         for (final goal in models[workspace.id]!.needsYou)
           for (final question in goal.questions) (workspace.channel?.id, goal.id, question.task),
     }.length;
-    final innerMin = deskRailMin - 14;
-    final innerWidth = math.max(innerMin, width - 14);
     return SizedBox(
       width: width,
       child: Stack(
         children: [
           Positioned.fill(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(10, 12, 4, 12),
-              child: AtGlass(
-                borderRadius: AtGlassRadii.chrome,
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(border: Border(right: BorderSide(color: AtColors.line))),
+              child: ColoredBox(
+                color: AtColors.bg,
                 // Pulled past its narrowest, the rail is cut rather than squeezed.
                 child: ClipRect(
                   child: OverflowBox(
                     alignment: Alignment.topLeft,
-                    minWidth: innerWidth,
-                    maxWidth: innerWidth,
+                    minWidth: width < deskRailMin ? deskRailMin : width,
+                    maxWidth: width < deskRailMin ? deskRailMin : width,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -227,7 +223,7 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
                         _search(mini),
                         if (!mini)
                           const Padding(
-                            padding: EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space1, AtSpace.space4, AtSpace.space1),
+                            padding: EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space2, AtSpace.space4, AtSpace.space2),
                             child: Lbl('// workspaces'),
                           ),
                         Expanded(child: _rows(mini, models)),
@@ -317,12 +313,8 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
                     onKeyboard: () => open(fromKeyboard: true),
                     builder: (hovered) => Container(
                       constraints: const BoxConstraints(minHeight: 36),
-                      decoration: BoxDecoration(
-                        color: hovered ? AtColors.tile : AtGlassTokens.tonalWell(),
-                        borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-                        border: Border.all(color: AtGlassTokens.border()),
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
+                      color: hovered ? AtColors.tile : _none,
+                      padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2),
                       child: Row(
                         children: [
                           Flexible(child: host),
@@ -356,9 +348,8 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
             width: mini ? 40 : null,
             height: 40,
             decoration: BoxDecoration(
-              color: hovered ? AtColors.tile : AtGlassTokens.tonalWell(),
-              borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-              border: Border.all(color: hovered ? AtColors.mu : AtGlassTokens.border()),
+              color: AtColors.tile,
+              border: Border.all(color: hovered ? AtColors.mu : AtColors.line),
             ),
             padding: mini ? null : const EdgeInsets.only(left: AtSpace.space3, right: AtSpace.space2),
             child: mini
@@ -372,11 +363,7 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
                       ),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: AtColors.paper,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: AtGlassTokens.border()),
-                        ),
+                        decoration: BoxDecoration(color: AtColors.paper, border: Border.all(color: AtColors.line)),
                         child: Lbl(_searchKeys),
                       ),
                     ],
@@ -389,7 +376,7 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
       side: mini,
     );
     return Padding(
-      padding: EdgeInsets.fromLTRB(mini ? AtSpace.space1 : AtSpace.space2, 0, mini ? AtSpace.space1 : AtSpace.space2, AtSpace.space2),
+      padding: const EdgeInsets.fromLTRB(AtSpace.space3, 0, AtSpace.space3, AtSpace.space3),
       child: mini ? Center(child: button) : button,
     );
   }
@@ -407,20 +394,23 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
         ),
       );
     }
-    return RawScrollbar(
-      controller: _scroll,
-      thumbColor: AtColors.line,
-      thickness: 6,
-      child: ScrollConfiguration(
-        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-        child: ListView.builder(
-          controller: _scroll,
-          padding: EdgeInsets.symmetric(horizontal: mini ? 2 : AtSpace.space2, vertical: AtSpace.space1),
-          itemCount: workspaces.length,
-          itemBuilder: (context, index) {
-            final workspace = workspaces[index];
-            return _workspace(workspace, models[workspace.id]!, mini);
-          },
+    return DecoratedBox(
+      decoration: BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))),
+      child: RawScrollbar(
+        controller: _scroll,
+        thumbColor: AtColors.line,
+        thickness: 6,
+        child: ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+          child: ListView.builder(
+            controller: _scroll,
+            padding: EdgeInsets.zero,
+            itemCount: workspaces.length,
+            itemBuilder: (context, index) {
+              final workspace = workspaces[index];
+              return _workspace(workspace, models[workspace.id]!, mini);
+            },
+          ),
         ),
       ),
     );
@@ -431,10 +421,7 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
     return DecoratedBox(
       key: _focused,
       position: DecorationPosition.foreground,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(AtGlassRadii.control),
-        border: Border.all(color: AtColors.ink, width: 2),
-      ),
+      decoration: BoxDecoration(border: Border.all(color: AtColors.ink, width: 2)),
       child: child,
     );
   }
@@ -488,11 +475,8 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
                   height: 40,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: selected ? AtGlassTokens.glassFill(strong: true) : AtGlassTokens.tonalWell(),
-                    borderRadius: BorderRadius.circular(AtGlassRadii.control),
-                    border: Border.all(
-                      color: selected ? AtColors.accText : (hovered ? AtColors.mu : AtGlassTokens.border()),
-                    ),
+                    color: AtColors.tile,
+                    border: Border.all(color: hovered ? AtColors.mu : AtColors.tile),
                   ),
                   child: Text(
                     deskMark2(workspace.label).toLowerCase(),
@@ -502,12 +486,9 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
                   ),
                 )
               : Container(
-                  decoration: BoxDecoration(
-                    color: hovered && !selected ? AtGlassTokens.tonalWell() : _none,
-                    borderRadius: BorderRadius.circular(AtGlassRadii.control),
-                  ),
+                  color: hovered && !selected ? AtColors.tile : _none,
                   constraints: const BoxConstraints(minHeight: 52),
-                  padding: const EdgeInsets.fromLTRB(AtSpace.space3, AtSpace.space2, 0, AtSpace.space2),
+                  padding: const EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space2, 0, AtSpace.space2),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -554,10 +535,10 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
                     height: 32,
                     child: Align(
                       alignment: Alignment.topRight,
-                      child: _NeedBadge(text: deskCapCount(count, 9), side: 18, hovered: hovered),
+                      child: _NeedBadge(text: deskCapCount(count, 9), side: 18, fold: 6, hovered: hovered),
                     ),
                   )
-                : _NeedBadge(text: deskCapCount(count, 99), side: 32, hovered: hovered),
+                : _NeedBadge(text: deskCapCount(count, 99), side: 32, fold: 8, hovered: hovered),
           ),
         );
         return _tip(badge, tip: '$count waiting · answer the oldest', side: true);
@@ -578,7 +559,7 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
             ],
           )
         : Padding(
-            padding: const EdgeInsets.only(right: AtSpace.space2),
+            padding: const EdgeInsets.only(right: AtSpace.space3),
             child: Row(
               children: [
                 Expanded(child: go),
@@ -593,14 +574,11 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
     final openGoal = open is DeskGoalPane && open.workspaceId == workspace.id ? open.goalId : null;
     return Container(
       key: ValueKey(workspace.id),
-      margin: mini ? null : const EdgeInsets.only(bottom: AtSpace.space1),
-      decoration: mini
-          ? null
-          : BoxDecoration(
-              color: selected ? AtGlassTokens.glassFill(strong: true) : _none,
-              borderRadius: BorderRadius.circular(AtGlassRadii.control),
-              border: Border.all(color: selected ? AtColors.accText.withValues(alpha: 0.45) : _none),
-            ),
+      decoration: BoxDecoration(
+        color: selected && !mini ? AtColors.paper : _none,
+        border: Border(bottom: BorderSide(color: AtColors.line)),
+      ),
+      foregroundDecoration: selected ? _EdgeMark(AtColors.accText) : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -638,14 +616,10 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
           onSecondary: (at) => menu(at, fromKeyboard: false),
           onMenuKey: () => menu(_centreOf(context), fromKeyboard: true),
           builder: (hovered) => Container(
-            margin: const EdgeInsets.symmetric(horizontal: AtSpace.space1, vertical: 1),
-            decoration: BoxDecoration(
-              color: current || hovered ? AtGlassTokens.tonalWell() : _none,
-              borderRadius: BorderRadius.circular(AtGlassRadii.control),
-              border: current ? Border.all(color: AtColors.accText.withValues(alpha: 0.55)) : null,
-            ),
+            color: current || hovered ? AtColors.tile : _none,
+            foregroundDecoration: current ? _EdgeMark(AtColors.accText) : null,
             constraints: const BoxConstraints(minHeight: 36),
-            padding: const EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space1, AtSpace.space2, AtSpace.space1),
+            padding: const EdgeInsets.fromLTRB(AtSpace.space6, AtSpace.space1, AtSpace.space3, AtSpace.space1),
             child: Row(
               children: [
                 _dot(goal.row.state),
@@ -675,14 +649,10 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
           label: '$count more · search',
           onTap: () => widget.onSearch(initialQuery: workspace.label),
           builder: (hovered) => Container(
-            margin: const EdgeInsets.symmetric(horizontal: AtSpace.space1, vertical: 1),
-            decoration: BoxDecoration(
-              color: hovered ? AtGlassTokens.tonalWell() : _none,
-              borderRadius: BorderRadius.circular(AtGlassRadii.control),
-            ),
+            color: hovered ? AtColors.tile : _none,
             constraints: const BoxConstraints(minHeight: 36),
             alignment: Alignment.centerLeft,
-            padding: const EdgeInsets.only(left: AtSpace.space4 + AtSizes.dot + AtSpace.space2),
+            padding: const EdgeInsets.only(left: AtSpace.space6 + AtSizes.dot + AtSpace.space2),
             child: Text('$count more · search', style: AtText.small.copyWith(color: AtColors.mu)),
           ),
         ),
@@ -710,10 +680,7 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
         return Container(
           width: mini ? 36 : null,
           height: 36,
-          decoration: BoxDecoration(
-            color: hovered && waiting > 0 ? AtGlassTokens.tonalWell() : _none,
-            borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-          ),
+          color: hovered && waiting > 0 ? AtColors.tile : _none,
           padding: mini ? null : const EdgeInsets.symmetric(horizontal: AtSpace.space2),
           child: mini
               ? Center(child: dot)
@@ -756,7 +723,7 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
     );
     return Container(
       padding: const EdgeInsets.all(AtSpace.space2),
-      decoration: BoxDecoration(border: Border(top: BorderSide(color: AtGlassTokens.border()))),
+      decoration: BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))),
       child: mini
           ? Column(children: [nextTipped, const SizedBox(height: AtSpace.space1), keys, const SizedBox(height: AtSpace.space1), settings])
           : Row(
@@ -775,6 +742,27 @@ class _DeskRailState extends State<DeskRail> with SingleTickerProviderStateMixin
 Offset _centreOf(BuildContext context) {
   final box = context.findRenderObject()! as RenderBox;
   return box.localToGlobal(box.size.center(Offset.zero));
+}
+
+/// The 2px line on the edge of what is selected.
+class _EdgeMark extends Decoration {
+  const _EdgeMark(this.color);
+
+  final Color color;
+
+  @override
+  BoxPainter createBoxPainter([VoidCallback? onChanged]) => _EdgePainter(color);
+}
+
+class _EdgePainter extends BoxPainter {
+  _EdgePainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
+    canvas.drawRect(offset & Size(2, configuration.size?.height ?? 0), Paint()..color = color);
+  }
 }
 
 class _Hover extends StatefulWidget {
@@ -909,36 +897,59 @@ class _NeedSlotState extends State<_NeedSlot> with SingleTickerProviderStateMixi
 }
 
 class _NeedBadge extends StatelessWidget {
-  const _NeedBadge({required this.text, required this.side, required this.hovered});
+  const _NeedBadge({required this.text, required this.side, required this.fold, required this.hovered});
 
   final String text;
   final double side;
+  final double fold;
   final bool hovered;
 
   @override
-  Widget build(BuildContext context) => Container(
-        constraints: BoxConstraints(minWidth: side, minHeight: side, maxHeight: side),
-        padding: EdgeInsets.symmetric(horizontal: side < 32 ? 4 : AtSpace.space2),
-        decoration: BoxDecoration(
-          color: AtColors.need,
-          borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-          border: Border.all(color: AtColors.needInk, width: hovered ? 2 : 1),
-        ),
-        child: Center(
-          widthFactor: 1,
-          child: Text(
-            text,
-            maxLines: 1,
-            softWrap: false,
-            style: AtText.mono.copyWith(
-              color: AtColors.needInk,
-              fontSize: side < 32 ? AtType.textMicro : AtType.textMono,
-              height: 1,
-              fontFeatures: const [FontFeature.tabularFigures()],
+  Widget build(BuildContext context) => CustomPaint(
+        foregroundPainter: _FoldPainter(AtColors.needInk, fold),
+        child: Container(
+          constraints: BoxConstraints(minWidth: side, minHeight: side, maxHeight: side),
+          padding: EdgeInsets.symmetric(horizontal: side < 32 ? 2 : AtSpace.space1),
+          decoration: BoxDecoration(
+            color: AtColors.need,
+            border: Border.all(color: AtColors.needInk, width: hovered ? 2 : 1),
+          ),
+          child: Center(
+            widthFactor: 1,
+            child: Text(
+              text,
+              maxLines: 1,
+              softWrap: false,
+              style: AtText.mono.copyWith(
+                color: AtColors.needInk,
+                fontSize: side < 32 ? AtType.textMicro : AtType.textMono,
+                height: 1,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ),
       );
+}
+
+class _FoldPainter extends CustomPainter {
+  _FoldPainter(this.color, this.fold);
+
+  final Color color;
+  final double fold;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(size.width - fold, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width, fold)
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_FoldPainter old) => old.color != color || old.fold != fold;
 }
 
 /// A 36px icon button of the rail and the pane's head.
@@ -963,9 +974,8 @@ class DeskIconButton extends StatelessWidget {
           height: 36,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: hovered ? AtGlassTokens.tonalWell() : _none,
-            borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-            border: Border.all(color: (pressed ?? false) ? AtColors.ink : AtGlassTokens.border()),
+            color: hovered ? AtColors.tile : _none,
+            border: Border.all(color: (pressed ?? false) ? AtColors.ink : _none),
           ),
           child: DeskGlyph(shape),
         ),

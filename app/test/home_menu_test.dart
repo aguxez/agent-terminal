@@ -249,9 +249,8 @@ void main() {
       final screen = tester.getRect(find.byType(HomeScreen));
       final lit = tester.getRect(light);
       expect(tester.getRect(find.byType(RowLight)).left, greaterThan(screen.left), reason: 'the worktree row is indented');
-      expect(lit.left, lessThan(tester.getRect(find.byType(RowLight)).left));
-      expect(lit.left, screen.left + 13);
-      expect(lit.right, screen.right - 13);
+      expect(lit.left, screen.left);
+      expect(lit.right, screen.right);
       await tester.pumpAndSettle();
     });
   });

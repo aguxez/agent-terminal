@@ -9,7 +9,6 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import 'desk_physics.dart';
@@ -355,11 +354,11 @@ class _DeskPaneContainerState extends State<DeskPaneContainer> with TickerProvid
       child: Stack(
         children: [
           Positioned.fill(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(4, 12, 12, 12),
-              child: AtGlass(
-                borderRadius: AtGlassRadii.chrome,
-                strong: true,
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(border: Border(left: BorderSide(color: AtColors.line))),
+              child: ColoredBox(
+                color: AtColors.bg,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -409,9 +408,9 @@ class _DeskPaneContainerState extends State<DeskPaneContainer> with TickerProvid
         onPointerUp: _up,
         onPointerCancel: _up,
         child: Container(
-          constraints: const BoxConstraints(minHeight: 52),
-          padding: const EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space2, AtSpace.space2, AtSpace.space2),
-          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AtGlassTokens.border()))),
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.fromLTRB(AtSpace.space4, AtSpace.space1, AtSpace.space2, AtSpace.space1),
+          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AtColors.line))),
           child: Row(
             children: [
               Expanded(

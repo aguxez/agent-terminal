@@ -10,7 +10,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-import '../design/glass.dart';
+import '../design/native_overlay.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../state/goal_terms.dart';
@@ -195,8 +195,7 @@ class _TermDialsState extends State<TermDials> with SingleTickerProviderStateMix
     final from = Alignment((dialGroups.indexOf(key) - 1) * 2 / 3, 1);
     final list = Padding(
       padding: const EdgeInsets.only(bottom: AtSpace.space1),
-      child: AtM3eSurface(
-        borderRadius: AtGlassRadii.menu,
+      child: NativeMenuSurface(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: room * 0.5),
@@ -320,23 +319,13 @@ class _DialState extends State<_Dial> with SingleTickerProviderStateMixin, Press
 
   @override
   Widget build(BuildContext context) {
-    final ground = widget.expanded ? AtColors.ink : AtGlassTokens.tonalWell();
+    final ground = widget.expanded ? AtColors.ink : AtColors.tile;
     final still = MediaQuery.disableAnimationsOf(context);
-    final radius = BorderRadius.circular(AtGlassRadii.control);
-    final face = ClipRRect(
-      borderRadius: radius,
-      child: AnimatedContainer(
-        duration: still ? Duration.zero : AtMotion.tFade,
-        curve: Curves.ease,
-        decoration: BoxDecoration(
-          color: ground,
-          borderRadius: radius,
-        ),
-        foregroundDecoration: BoxDecoration(
-          borderRadius: radius,
-          border: Border.all(color: widget.expanded ? AtColors.ink : AtGlassTokens.border()),
-        ),
-        constraints: const BoxConstraints(minHeight: AtSizes.btnH),
+    final face = AnimatedContainer(
+      duration: still ? Duration.zero : AtMotion.tFade,
+      curve: Curves.ease,
+      color: ground,
+      constraints: const BoxConstraints(minHeight: AtSizes.btnH),
       child: Stack(
         children: [
           Padding(
@@ -391,7 +380,6 @@ class _DialState extends State<_Dial> with SingleTickerProviderStateMixin, Press
             ),
           ),
         ],
-      ),
       ),
     );
     return Semantics(
@@ -522,7 +510,6 @@ class _Pick extends StatelessWidget {
                           width: AtSizes.dot,
                           height: AtSizes.dot,
                           decoration: BoxDecoration(
-                            shape: BoxShape.circle,
                             color: checked ? AtColors.ink : null,
                             border: checked ? null : Border.all(color: AtColors.mu),
                           ),

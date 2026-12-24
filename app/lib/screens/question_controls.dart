@@ -4,7 +4,6 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -254,9 +253,8 @@ class _QuestionControlsState extends State<QuestionControls> {
             textField: true,
             child: Container(
               decoration: BoxDecoration(
-                color: AtGlassTokens.tonalWell(),
-                borderRadius: BorderRadius.circular(AtGlassRadii.control),
-                border: Border.all(color: AtGlassTokens.border()),
+                color: AtColors.tile,
+                border: Border.all(color: AtColors.line),
               ),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
               child: TextField(
@@ -333,9 +331,8 @@ class _ReplyFieldState extends State<ReplyField> {
   Widget build(BuildContext context) {
     final field = Container(
       decoration: BoxDecoration(
-        color: AtGlassTokens.tonalWell(),
-        borderRadius: BorderRadius.circular(AtGlassRadii.control),
-        border: Border.all(color: AtGlassTokens.border()),
+        color: AtColors.tile,
+        border: Border.all(color: AtColors.line),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: TextField(
@@ -462,11 +459,7 @@ class _OptionRow extends StatelessWidget {
         child: Container(
           constraints: const BoxConstraints(minHeight: AtSizes.optH),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: AtGlassTokens.tonalWell(),
-            borderRadius: BorderRadius.circular(AtGlassRadii.control),
-            border: Border.all(color: AtGlassTokens.border()),
-          ),
+          decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
           child: Row(
             children: [
               if (number case final number?)

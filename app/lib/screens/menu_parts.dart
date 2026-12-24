@@ -6,28 +6,25 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../design/glass.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 
-/// The list: detached M3E Expressive 14px pill rows with subtle spacing.
+/// The list: a hairline over the first row, under each of them.
 class MenuRows extends StatelessWidget {
   const MenuRows({required this.children, super.key});
 
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 12),
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.only(top: 12),
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: AtColors.line)),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < children.length; i++) ...[
-              if (i > 0) const SizedBox(height: 6),
-              children[i],
-            ],
-          ],
+          children: children,
         ),
       );
 }
@@ -78,11 +75,9 @@ class MenuRow extends StatelessWidget {
         onTap: onTap,
         child: Container(
           constraints: const BoxConstraints(minHeight: 60),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: BoxDecoration(
-            color: AtGlassTokens.tonalWell(),
-            borderRadius: BorderRadius.circular(AtGlassRadii.control),
-            border: Border.all(color: AtGlassTokens.border()),
+            border: Border(bottom: BorderSide(color: AtColors.line)),
           ),
           child: Row(
             children: [
@@ -298,9 +293,8 @@ class MenuField extends StatelessWidget {
           constraints: const BoxConstraints(minHeight: 48),
           alignment: Alignment.centerLeft,
           decoration: BoxDecoration(
-            color: AtGlassTokens.tonalWell(),
-            borderRadius: BorderRadius.circular(AtGlassRadii.control),
-            border: Border.all(color: strong ? AtColors.ink : AtGlassTokens.border(), width: strong ? 1.5 : 1),
+            color: AtColors.tile,
+            border: Border.all(color: strong ? AtColors.ink : AtColors.line, width: strong ? 1.5 : 1),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           child: child,

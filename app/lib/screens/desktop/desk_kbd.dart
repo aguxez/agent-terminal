@@ -4,7 +4,6 @@ library;
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 
-import '../../design/glass.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 
@@ -37,11 +36,9 @@ class DeskKbd extends StatelessWidget {
         for (final label in deskKeyLabels(keys))
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-            decoration: BoxDecoration(
-              color: inverted ? AtColors.paper.withValues(alpha: 0.14) : AtGlassTokens.tonalWell(),
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: inverted ? AtColors.muInv : AtGlassTokens.border()),
-            ),
+            color: inverted ? null : AtColors.paper,
+            // Drawn over the padding, as the design's inset shadow takes no room.
+            foregroundDecoration: BoxDecoration(border: Border.all(color: inverted ? AtColors.muInv : AtColors.line)),
             child: Text(label, maxLines: 1, style: AtText.label.copyWith(color: color, decoration: TextDecoration.none)),
           ),
       ],

@@ -7,7 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/widgets.dart';
 
-import '../../design/glass.dart';
+import '../../design/native_overlay.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import 'desk_kbd.dart';
@@ -168,9 +168,8 @@ class _DeskTooltipState extends State<DeskTooltip> with SingleTickerProviderStat
     final detail = widget.detail;
     final keys = widget.keys;
     final text = AtText.small.copyWith(color: AtColors.ink, height: AtType.leadingUi, decoration: TextDecoration.none);
-    final tip = AtGlass(
-      borderRadius: AtGlassRadii.pill,
-      strong: true,
+    final tip = NativeMenuSurface(
+      radius: 10,
       padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3, vertical: 6),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 280),

@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/focus_ring.dart';
-import '../../design/glass.dart';
+import '../../design/native_overlay.dart';
 import '../../design/pane.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
@@ -108,11 +108,8 @@ class NewBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-        decoration: BoxDecoration(
-          color: AtColors.ink,
-          borderRadius: BorderRadius.circular(AtGlassRadii.pill),
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        color: AtColors.ink,
         child: Text(word, maxLines: 1, style: AtText.mono.copyWith(color: AtColors.bg)),
       );
 }
@@ -139,8 +136,8 @@ class ShelfButton extends StatelessWidget {
         onActivate: onTap,
         child: Pressable(
           onTap: onTap,
-          child: AtGlass(
-            borderRadius: AtGlassRadii.pill,
+          child: NativeOverlaySurface(
+            borderRadius: BorderRadius.circular(M3ExpressiveTokens.cornerFull),
             strong: true,
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
             child: ConstrainedBox(

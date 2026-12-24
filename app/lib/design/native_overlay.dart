@@ -194,14 +194,16 @@ class LiquidGlassSurface extends StatelessWidget {
       );
     }
 
-    return Container(
-      width: width,
-      height: height,
-      decoration: BoxDecoration(
-        borderRadius: borderRadius,
-        boxShadow: tokens.shadows,
+    return RepaintBoundary(
+      child: Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          borderRadius: borderRadius,
+          boxShadow: tokens.shadows,
+        ),
+        child: ClipRRect(borderRadius: borderRadius, child: glass),
       ),
-      child: ClipRRect(borderRadius: borderRadius, child: glass),
     );
   }
 }
@@ -351,6 +353,130 @@ class NativeOverlaySurface extends StatelessWidget {
       padding: padding,
       width: width,
       height: height,
+      child: child,
+    );
+  }
+}
+
+/// Platform-aware tokens for items rendered inside a floating overlay or menu.
+abstract final class NativeOverlayChrome {
+  static double itemRadius(PlatformOverlayStyle style) =>
+      style == PlatformOverlayStyle.ios ? 8.0 : M3ExpressiveTokens.cornerMedium;
+
+  static Color hoverFill(PlatformOverlayStyle style) =>
+      style == PlatformOverlayStyle.ios
+          ? LiquidGlassTokens.ofCurrent().highlight
+          : AtColors.tile;
+
+  static Color separatorColor(PlatformOverlayStyle style) =>
+      style == PlatformOverlayStyle.ios
+          ? AtColors.line.withValues(alpha: 0.6)
+          : AtColors.line;
+}
+
+/// Modal bottom sheet overlay: edge-to-edge with top-only 28dp corners on both
+/// iOS 26 Liquid Glass and Android 16 Material 3 Expressive so horizontal
+/// margins on compact phones stay intact.
+class NativeSheetSurface extends StatelessWidget {
+  const NativeSheetSurface({
+    super.key,
+    required this.child,
+    this.grabHandle = true,
+    this.padding,
+    this.styleOverride,
+    this.reduceTransparency,
+  });
+
+  static const BorderRadius sheetRadius = BorderRadius.vertical(
+    top: Radius.circular(28),
+  );
+
+  final Widget child;
+  final bool grabHandle;
+  final EdgeInsetsGeometry? padding;
+  final PlatformOverlayStyle? styleOverride;
+  final bool? reduceTransparency;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = styleOverride ?? platformOverlayStyleOf(context);
+    final inner = padding == null
+        ? child
+        : Padding(padding: padding!, child: child);
+    final body = grabHandle
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 10),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: AtColors.line,
+                  borderRadius: BorderRadius.circular(
+                    M3ExpressiveTokens.cornerFull,
+                  ),
+                ),
+                child: const SizedBox(width: 32, height: 4),
+              ),
+              const SizedBox(height: 4),
+              inner,
+            ],
+          )
+        : inner;
+
+    if (style == PlatformOverlayStyle.ios) {
+      return LiquidGlassSurface(
+        borderRadius: sheetRadius,
+        strong: true,
+        reduceTransparency: reduceTransparency,
+        child: body,
+      );
+    }
+    final tokens = M3ExpressiveTokens.ofCurrent();
+    return M3ExpressiveSurface(
+      borderRadius: sheetRadius,
+      shadows: tokens.floatingToolbarShadows,
+      child: body,
+    );
+  }
+}
+
+/// Floating menu, popover, command palette, or tooltip overlay: Liquid Glass
+/// on iOS/macOS and Material 3 Expressive solid tonal surface on Android/Linux.
+class NativeMenuSurface extends StatelessWidget {
+  const NativeMenuSurface({
+    super.key,
+    required this.child,
+    this.radius,
+    this.padding,
+    this.styleOverride,
+    this.reduceTransparency,
+  });
+
+  final Widget child;
+  final double? radius;
+  final EdgeInsetsGeometry? padding;
+  final PlatformOverlayStyle? styleOverride;
+  final bool? reduceTransparency;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = styleOverride ?? platformOverlayStyleOf(context);
+    final r = radius ?? M3ExpressiveTokens.cornerLarge;
+    final br = BorderRadius.circular(r);
+    if (style == PlatformOverlayStyle.ios) {
+      return LiquidGlassSurface(
+        borderRadius: br,
+        strong: true,
+        padding: padding,
+        reduceTransparency: reduceTransparency,
+        child: child,
+      );
+    }
+    final tokens = M3ExpressiveTokens.ofCurrent();
+    return M3ExpressiveSurface(
+      borderRadius: br,
+      shadows: tokens.menuShadows,
+      padding: padding,
       child: child,
     );
   }

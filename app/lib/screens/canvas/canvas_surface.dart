@@ -24,7 +24,7 @@ import '../../state/canvas_model.dart';
 import '../../state/derive.dart';
 import '../agent_peek_of.dart';
 import '../../design/focus_ring.dart';
-import '../../design/glass.dart';
+import '../../design/native_overlay.dart';
 import '../strip_tile.dart';
 import 'canvas_controller.dart';
 import 'canvas_desk.dart';
@@ -1892,15 +1892,9 @@ class _Outlined extends StatelessWidget {
           return DecoratedBox(
             position: DecorationPosition.foreground,
             decoration: selected
-                ? BoxDecoration(
-                    borderRadius: BorderRadius.circular(AtGlassRadii.region),
-                    border: Border.all(color: AtColors.acc, width: 2),
-                  )
+                ? BoxDecoration(border: Border.all(color: AtColors.acc, width: 2))
                 : highlighted
-                    ? BoxDecoration(
-                        borderRadius: BorderRadius.circular(AtGlassRadii.region),
-                        border: Border.all(color: AtColors.ink, width: 1.5),
-                      )
+                    ? BoxDecoration(border: Border.all(color: AtColors.ink, width: 1.5))
                     : const BoxDecoration(),
             child: child,
           );
@@ -2059,8 +2053,8 @@ class _Lens extends StatelessWidget {
                   container: true,
                   explicitChildNodes: true,
                   label: 'Show',
-                  child: AtGlass(
-                    borderRadius: AtGlassRadii.pill,
+                  child: NativeOverlaySurface(
+                    borderRadius: BorderRadius.circular(M3ExpressiveTokens.cornerFull),
                     strong: true,
                     padding: const EdgeInsets.all(4),
                     // Large text takes a second row rather than run past the edge.
@@ -2098,7 +2092,7 @@ class _Lens extends StatelessWidget {
             constraints: const BoxConstraints(minHeight: AtSizes.hit),
             decoration: BoxDecoration(
               color: on ? AtColors.ink : const Color(0x00000000),
-              borderRadius: BorderRadius.circular(AtGlassRadii.pill),
+              borderRadius: BorderRadius.circular(M3ExpressiveTokens.cornerFull),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Center(

@@ -7,7 +7,6 @@ library;
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../design/glass.dart';
 import '../design/pane.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
@@ -41,28 +40,30 @@ class AttachMenu extends StatelessWidget {
               name: 'Media',
               onTap: () => Navigator.of(context).pop(AttachChoice.media),
             ),
-            const SizedBox(height: 8),
             _AttachRow(
               shape: GlyphShape.file,
               name: 'Files',
               onTap: () => Navigator.of(context).pop(AttachChoice.files),
+              divided: true,
             ),
           ],
         ),
       );
 }
 
-/// One 64px M3E pill row: glyph and name.
+/// One 64px row: glyph and name. A hairline sits above the second row only.
 class _AttachRow extends StatelessWidget {
   const _AttachRow({
     required this.shape,
     required this.name,
     required this.onTap,
+    this.divided = false,
   });
 
   final GlyphShape shape;
   final String name;
   final VoidCallback onTap;
+  final bool divided;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -74,13 +75,8 @@ class _AttachRow extends StatelessWidget {
           onTap: onTap,
           child: Container(
             constraints: const BoxConstraints(minHeight: 64),
-            margin: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: AtSpace.space2),
-            decoration: BoxDecoration(
-              color: AtGlassTokens.tonalWell(),
-              borderRadius: BorderRadius.circular(AtGlassRadii.control),
-              border: Border.all(color: AtGlassTokens.border()),
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet, vertical: AtSpace.space2),
+            decoration: divided ? BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))) : null,
             child: Row(
               children: [
                 SizedBox(width: 24, child: Center(child: Glyph(shape, size: 22))),

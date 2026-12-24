@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show Material, MaterialType, showModalBottomSheet;
 
-import 'glass.dart';
 import 'layout.dart';
 import 'tokens.dart';
 
@@ -165,20 +164,19 @@ final class _AtPaneRoute<T> extends PopupRoute<T> {
   Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
     return Align(
       alignment: Alignment.centerRight,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: AtPaneScope(
-          docked: true,
-          child: SizedBox(
-            width: width,
-            height: double.infinity,
-            child: AtGlass(
-              borderRadius: AtGlassRadii.chrome,
-              strong: true,
-              child: Material(
-                type: MaterialType.transparency,
-                child: SafeArea(left: false, child: Builder(builder: builder)),
-              ),
+      child: AtPaneScope(
+        docked: true,
+        child: SizedBox(
+          width: width,
+          height: double.infinity,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: AtColors.paper,
+              border: Border(left: BorderSide(color: AtColors.line)),
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: SafeArea(left: false, child: Builder(builder: builder)),
             ),
           ),
         ),
