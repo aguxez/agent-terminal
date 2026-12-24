@@ -23,6 +23,32 @@ class ZenStatusAccessory extends StatefulWidget {
     super.key,
   });
 
+  /// Bottom inset of the floating status pill inside its overlay stack.
+  static const double bottomInset = 8.0;
+
+  /// Rendered height of the floating pill on iOS/macOS (Liquid Glass).
+  static const double iosPillHeight = 44.0;
+
+  /// Rendered height of the floating pill on Android (M3 Expressive).
+  static const double androidPillHeight = 46.0;
+
+  /// Maximum pill height across supported overlay styles.
+  static const double maxPillHeight = androidPillHeight;
+
+  /// Breathing room between the bottom of the last log row and the pill's top.
+  static const double clearanceGap = 20.0;
+
+  /// Bottom padding for the Zen log when the status pill is visible.
+  static const double logBottomClearance =
+      bottomInset + maxPillHeight + clearanceGap;
+
+  /// Breathing room between the pill's top and the `new below ↓` chip.
+  static const double newBelowGap = 16.0;
+
+  /// Bottom offset for `new below ↓` when the status pill is visible.
+  static const double newBelowBottomOffset =
+      bottomInset + maxPillHeight + newBelowGap;
+
   final ZenStatusData data;
   final ValueChanged<Answer> onAnswer;
   final PlatformOverlayStyle? styleOverride;
@@ -249,7 +275,7 @@ class _ZenStatusAccessoryState extends State<ZenStatusAccessory>
               left: 14,
               right: 14,
               top: 8,
-              bottom: 8,
+              bottom: ZenStatusAccessory.bottomInset,
               child: Align(
                 alignment: Alignment.bottomCenter,
                 child: Column(
@@ -438,7 +464,9 @@ class _AccessoryPill extends StatelessWidget {
       borderRadius: const BorderRadius.all(
         Radius.circular(M3ExpressiveTokens.cornerFull),
       ),
-      height: isIos ? 44 : 46,
+      height: isIos
+          ? ZenStatusAccessory.iosPillHeight
+          : ZenStatusAccessory.androidPillHeight,
       padding: EdgeInsets.fromLTRB(isIos ? 14 : 16, 0, isIos ? 10 : 12, 0),
       child: Row(
         mainAxisSize: MainAxisSize.min,

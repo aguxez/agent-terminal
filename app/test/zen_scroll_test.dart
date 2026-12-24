@@ -1,12 +1,14 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:redil/design/native_overlay.dart';
 import 'package:redil/design/tokens.dart';
 import 'package:redil/native/fake_at_native.dart';
 import 'package:redil/proto/json.dart';
 import 'package:redil/proto/messages.dart';
 import 'package:redil/screens/conversation.dart' show SlowSends;
 import 'package:redil/screens/terminal.dart';
+import 'package:redil/screens/zen_status_accessory.dart';
 import 'package:redil/state/app_state.dart';
 import 'package:redil/state/media.dart';
 import 'package:redil/state/settings.dart';
@@ -49,10 +51,12 @@ AppState _state(Map<String, List<Turn>> turns) {
 Widget _screen(
   AppState state, {
   String pane = 'w1:p1',
+  TargetPlatform? platform,
   bool Function(String)? onSend,
   void Function(PendingPrompt)? onResend,
   void Function(PendingPrompt)? onDelete,
 }) => MaterialApp(
+  theme: platform == null ? null : ThemeData(platform: platform),
   home: Material(
     child: TerminalScreen(
       key: ValueKey(pane),
@@ -376,6 +380,103 @@ void main() {
         containsAll(['Send again', 'Delete']),
       );
       semantics.dispose();
+    });
+  });
+
+  group('zen status pill clearance', () {
+    const idleFleet = r'''{"type":"fleet","revision":2,"workspaces":[{"id":"w1","label":"x","repo":null,"linked_worktree":false,"panes":[
+ {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle","completion_seq":0,"state_change_seq":2},"title":"t","size":{"cols":80,"rows":24},"seen":false},
+ {"id":"w1:p2","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle","completion_seq":0,"state_change_seq":2},"title":"u","size":{"cols":80,"rows":24},"seen":false}]}]}''';
+
+    AppState workingState(
+      List<Turn> turns, {
+      required bool isWorking,
+      String verb = 'Running command',
+    }) {
+      var s = _state({'w1:p1': turns});
+      if (!isWorking) {
+        s = reduce(s, ServerEvent(ServerMsg.fromJson(jsonObject(idleFleet))));
+      } else {
+        s = s.copyWith(
+          working: {
+            'w1:p1': Working(
+              busy: Busy(verb: verb, elapsed: 4),
+              readAt: DateTime.now(),
+            ),
+          },
+        );
+      }
+      return s;
+    }
+
+    for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+      testWidgets('last tool call sits strictly above the floating pill ($platform)', (tester) async {
+        const toolTitle = 'git status --short';
+        final turns = [
+          ..._conversation(30),
+          const ToolTurn(verb: 'Run', title: toolTitle),
+        ];
+        final state = workingState(turns, isWorking: true);
+        await _open(tester, _screen(state, platform: platform));
+
+        final toolRect = tester.getRect(find.text(toolTitle));
+        final pillRect = tester.getRect(find.byType(NativeOverlaySurface));
+        expect(
+          pillRect.top - toolRect.bottom,
+          greaterThanOrEqualTo(ZenStatusAccessory.clearanceGap),
+          reason: 'last tool call must sit cleanly above the status pill',
+        );
+      });
+    }
+
+    testWidgets('transitioning pill visible while following keeps last tool call above pill', (tester) async {
+      const toolTitle = 'flutter test test/zen_scroll_test.dart';
+      final turns = [
+        ..._conversation(30),
+        const ToolTurn(verb: 'Run', title: toolTitle),
+      ];
+      await _open(
+        tester,
+        _screen(workingState(turns, isWorking: false), platform: TargetPlatform.android),
+      );
+      expect(find.byType(NativeOverlaySurface), findsNothing);
+      expect(_gapToEnd(tester), 0);
+
+      await tester.pumpWidget(
+        _screen(workingState(turns, isWorking: true), platform: TargetPlatform.android),
+      );
+      await tester.pumpAndSettle();
+
+      final toolRect = tester.getRect(find.text(toolTitle));
+      final pillRect = tester.getRect(find.byType(NativeOverlaySurface));
+      expect(
+        pillRect.top - toolRect.bottom,
+        greaterThanOrEqualTo(ZenStatusAccessory.clearanceGap),
+      );
+      expect(_gapToEnd(tester), 0);
+    });
+
+    testWidgets('new below chip sits cleanly above the floating pill', (tester) async {
+      final first = _conversation(60);
+      await _open(
+        tester,
+        _screen(workingState(first, isWorking: true), platform: TargetPlatform.android),
+      );
+      await tester.fling(find.byType(CustomScrollView), const Offset(0, 3000), 3000);
+      await tester.pumpAndSettle();
+
+      final more = [...first, ..._conversation(10, tag: 'new ')];
+      await tester.pumpWidget(
+        _screen(workingState(more, isWorking: true), platform: TargetPlatform.android),
+      );
+      await tester.pumpAndSettle();
+
+      final chipRect = tester.getRect(find.text('new below ↓'));
+      final pillRect = tester.getRect(find.byType(NativeOverlaySurface));
+      expect(
+        pillRect.top - chipRect.bottom,
+        greaterThanOrEqualTo(ZenStatusAccessory.newBelowGap),
+      );
     });
   });
 }

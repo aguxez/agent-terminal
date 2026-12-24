@@ -927,7 +927,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                                     children: [
                                       withNewBelow(
                                         _zen(pane),
-                                        bottomOffset: statusData.visible ? 68 : 12,
+                                        bottomOffset: statusData.visible
+                                            ? ZenStatusAccessory.newBelowBottomOffset
+                                            : 12,
                                       ),
                                       ZenStatusAccessory(
                                         data: statusData,
@@ -1181,7 +1183,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         AtSpace.edgeSheet,
         4,
         AtSpace.edgeSheet,
-        accessoryVisible ? 44 : 20,
+        accessoryVisible ? ZenStatusAccessory.logBottomClearance : 20,
       ),
       count: rows.length + pending.length,
       center: math.min(firstRowFrom(rows, first), rows.length),
